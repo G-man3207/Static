@@ -1751,13 +1751,18 @@ test("popup keeps detailed controls folded by default", async ({ extension }) =>
   await expect(popupPage.getByText("Exposed browser profile")).toBeVisible();
 });
 
-test("popup shows the JavaScript-visible browser profile", async ({ extension }) => {
+test("popup shows the browser's own profile without a web tab", async ({ extension }) => {
   const popupPage = await extension.context.newPage();
   await popupPage.goto(`chrome-extension://${extension.extensionId}/popup.html`);
   await openPopupAdvancedControls(popupPage);
   await popupPage.getByText("Exposed browser profile").click();
 
-  await expect(popupPage.locator("#profile-summary")).toContainText(/profile|persona/i);
+  const details = await popupPage.evaluate(async () => {
+    const tab = await chrome.tabs.getCurrent();
+    return chrome.runtime.sendMessage({ tabId: tab.id, type: "static_get_details" });
+  });
+  expect(details).toMatchObject({ fingerprintPersona: null, origin: null, siteKey: null });
+  await expect(popupPage.locator("#profile-summary")).toHaveText("Browser-default profile exposed");
   await expect(popupPage.locator("#exposed-profile")).toContainText("User agent");
   await expect(popupPage.locator("#exposed-profile")).toContainText(
     await popupPage.evaluate(() => navigator.userAgent)
