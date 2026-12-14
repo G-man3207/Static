@@ -4,6 +4,14 @@ All notable changes to Static will be documented here.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Corrected the [privacy policy](PRIVACY.md) to cover paused origins, compatibility warnings,
+  persona generation, and what the log viewer clears, exports, and copies. This changes the
+  disclosure only, not what Static stores or shares.
+
 ## [2.8.1] — 2026-11-13
 
 A packaging-only release: the extension code is unchanged from 2.8.0, and the release artifacts are
