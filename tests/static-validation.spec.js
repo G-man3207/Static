@@ -799,13 +799,24 @@ test("extension runtime code stays local-only", () => {
   }
 });
 
-const localStorageKey = (source, { key, computed }) => {
+const localStorageKey = (source, property) => {
+  // Only the two evidence builders produce dynamic keys. The worker tests
+  // verify their concrete names for both single records and bulk migration.
+  if (property.type === "SpreadElement") {
+    return property.argument.callee?.name === "evidenceRecords"
+      ? "site_evidence:<site>"
+      : undefined;
+  }
+  const { key, computed } = property;
   if (key.type === "Literal") return key.value;
   if (!computed) return key.name;
   // Resolve [SITE_DECISIONS_KEY] and similar keys at the write site.
   const reference = source.getScope(key).references.find((ref) => ref.identifier === key);
   const definition = reference?.resolved?.defs[0];
-  return definition?.parent?.kind === "const" ? definition.node.init?.value : undefined;
+  if (definition?.parent?.kind !== "const") return undefined;
+  const init = definition.node.init;
+  if (init?.callee?.name === "evidenceStorageKey") return "site_evidence:<site>";
+  return init?.value;
 };
 
 const localStorageWrites = (filePath) => {
@@ -824,9 +835,8 @@ const localStorageWrites = (filePath) => {
         const payload = node.arguments[0];
         expect(payload.type, where).toBe("ObjectExpression");
         for (const property of payload.properties) {
-          expect(property.type, where).toBe("Property");
           const key = localStorageKey(sourceCode, property);
-          expect(typeof key, `${where}: ${sourceCode.getText(property.key)}`).toBe("string");
+          expect(typeof key, `${where}: ${sourceCode.getText(property)}`).toBe("string");
           keys.push(key);
         }
       },

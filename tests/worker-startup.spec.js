@@ -23,13 +23,32 @@ const bootWorker = (state, live = []) => {
     onMessage: event(),
     onStartup: event(),
   };
+  const storageCalls = [];
   const local = {
     async get(keys, callback) {
-      const result = typeof keys === "string" ? { [keys]: state[keys] } : { ...keys, ...state };
+      const names =
+        typeof keys === "string" ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys || state);
+      storageCalls.push(["get", ...names]);
+      const result = structuredClone(
+        Object.fromEntries(
+          names.map((key) => [key, Object.hasOwn(state, key) ? state[key] : keys?.[key]])
+        )
+      );
       callback?.(result);
       return result;
     },
+    async remove(keys) {
+      const names = Array.isArray(keys) ? keys : [keys];
+      storageCalls.push(["remove", ...names]);
+      const changes = {};
+      for (const key of names) {
+        changes[key] = { oldValue: state[key] };
+        delete state[key];
+      }
+      onChanged.fire(changes, "local");
+    },
     async set(updates) {
+      storageCalls.push(["set", ...Object.keys(updates)]);
       const changes = {};
       for (const [key, newValue] of Object.entries(updates)) {
         changes[key] = { oldValue: state[key], newValue };
@@ -70,6 +89,8 @@ const bootWorker = (state, live = []) => {
   };
   const load = (file) => vm.runInContext(read(file), context, { filename: file });
   const context = vm.createContext({
+    // Badge rendering runs on a separate debounce, outside the storage queue.
+    setTimeout: () => 1,
     TextEncoder,
     URL,
     chrome,
@@ -84,9 +105,10 @@ const bootWorker = (state, live = []) => {
   const settle = async () => {
     await vm.runInContext("startupPromise", context);
     await vm.runInContext("protectionRuntimeChain", context);
+    await vm.runInContext("writeChain", context);
   };
   load("service_worker.js");
-  return { calls, local, rules, runtime, settle };
+  return { calls, local, rules, runtime, settle, storageCalls };
 };
 
 const prefs = { captcha_vendors: false, fingerprint_vendors: true };
@@ -176,4 +198,75 @@ test("a mode change while asleep resets the differently keyed header map", async
   expect(state.header_rules_mode).toBe("always");
   expect(Object.keys(state.header_rules)).toEqual(["*"]);
   expect([...worker.rules.keys()]).toEqual([9999]);
+});
+
+const probeId = "a".repeat(32);
+const scoutBatch = {
+  type: "static_site_evidence",
+  probes: [{ url: `chrome-extension://${probeId}/manifest.json`, count: 2, where: "fetch" }],
+};
+const tab = { id: 42, url: "https://site.test/" };
+const siteKey = "site_evidence:site.test";
+
+test("queued frame batches each read and write only their site and tab counters once", async () => {
+  const state = {
+    "site_evidence:other.test": { lastSeen: 5 },
+    tab_seen: Object.fromEntries(Array.from({ length: 30 }, (_, at) => [at, { at, total: 1 }])),
+  };
+  const worker = bootWorker(state);
+  await worker.settle();
+  worker.storageCalls.length = 0;
+  for (let frameId = 0; frameId < 8; frameId++) {
+    worker.runtime.onMessage.fire(scoutBatch, { tab, frameId });
+  }
+  await worker.settle();
+  const perBatch = [
+    ["get", siteKey, "tab_seen"],
+    ["set", siteKey, "tab_seen"],
+  ];
+  expect(worker.storageCalls).toEqual(Array(8).fill(perBatch).flat());
+  expect(state[siteKey]).toMatchObject({ pages: 1, probes: { total: 16, ids: { [probeId]: 16 } } });
+  expect(state.tab_seen[tab.id]).toMatchObject({ total: 16, ids: [[probeId, 16]] });
+  expect(Object.keys(state.tab_seen)).toHaveLength(30);
+  expect(state.tab_seen[0]).toBeUndefined();
+});
+
+test("a signal-only batch without probes skips the tab counter read and write", async () => {
+  const state = {};
+  const worker = bootWorker(state);
+  await worker.settle();
+  worker.storageCalls.length = 0;
+  worker.runtime.onMessage.fire({ type: "static_site_evidence", signals: { uaReads: 3 } }, { tab });
+  await worker.settle();
+  expect(worker.storageCalls).toEqual([
+    ["get", siteKey],
+    ["set", siteKey],
+  ]);
+  expect(state[siteKey].uaReads).toBe(3);
+  expect(state.tab_seen).toBeUndefined();
+});
+
+test("a cold wake migrates legacy evidence before merging the first frame and restores eviction order", async () => {
+  const state = {
+    site_evidence: {
+      ...Object.fromEntries(
+        Array.from({ length: 199 }, (_, i) => [`old${i}.test`, { lastSeen: i + 2 }])
+      ),
+      "site.test": { firstSeen: 1, lastSeen: 1, pages: 2, probes: { total: 7 } },
+    },
+  };
+  const worker = bootWorker(state);
+  worker.runtime.onMessage.fire(scoutBatch, { tab });
+  await worker.settle();
+  expect(state.site_evidence).toBeUndefined();
+  expect(state[siteKey]).toMatchObject({ firstSeen: 1, pages: 3, probes: { total: 9 } });
+
+  const reboot = bootWorker(state);
+  reboot.runtime.onMessage.fire(scoutBatch, { tab: { id: 43, url: "https://new.test/" } });
+  await reboot.settle();
+  expect(state[siteKey].probes.total).toBe(9);
+  expect(state["site_evidence:old0.test"]).toBeUndefined();
+  expect(state["site_evidence:old1.test"]).toEqual({ lastSeen: 3 });
+  expect(state["site_evidence:new.test"].probes.total).toBe(2);
+  expect(Object.keys(state).filter((key) => key.startsWith("site_evidence:"))).toHaveLength(200);
 });

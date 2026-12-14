@@ -268,7 +268,7 @@ The caps note spells out the retention limits: 250 decisions per state, the 200 
 with evidence, and 50 seen rows rendered. In Every site mode the page shows the paused origins with
 a note that per-site decisions are kept while every site is masked, and **Enable all** puts them all
 back at once. Row actions update the list from fresh storage without a page reload, and the page
-re-renders when `site_decisions`, `protection_mode`, `site_evidence`, or `disabled_origins` change in
+re-renders when `site_decisions`, `protection_mode`, `site_evidence:<site>`, or `disabled_origins` change in
 another surface. A decision applies to a page's next load — the popup reloads the tab it was opened
 over for you, and a sites-page tab keeps running its current load until you navigate or reload.
 

@@ -4,6 +4,7 @@
 // "static_get_sites_overview" message and writes decisions back through the
 // existing site-decision / protection-mode / paused-origin messages, so these
 // tests seed chrome.storage.local and drive the real page.
+const { allSiteEvidence, evidenceRecords } = require("./helpers/extension");
 const { expect, test } = require("./helpers/extension-fixture");
 
 const NOW = Date.now();
@@ -38,8 +39,11 @@ const probeEvidence = ({ compat = {}, device = {}, ids = {}, total, vendors = {}
 
 const decision = (state, at = NOW - 120_000) => ({ at, source: "popup", state });
 
-const seedStorage = (extension, values) =>
-  extension.serviceWorker.evaluate((data) => chrome.storage.local.set(data), values);
+const seedStorage = (extension, { evidence = {}, ...settings }) =>
+  extension.serviceWorker.evaluate((data) => chrome.storage.local.set(data), {
+    ...settings,
+    ...evidenceRecords(evidence),
+  });
 
 const readSettings = (page) =>
   page.evaluate(() =>
@@ -47,12 +51,10 @@ const readSettings = (page) =>
       disabled_origins: {},
       protection_mode: "per_site",
       site_decisions: {},
-      site_evidence: {},
     })
   );
 
 const siteDecisions = async (page) => (await readSettings(page)).site_decisions;
-const siteEvidence = async (page) => (await readSettings(page)).site_evidence;
 const pausedOrigins = async (page) => (await readSettings(page)).disabled_origins;
 
 const expectOverviewLoaded = async (page) => {
@@ -65,7 +67,6 @@ const openSites = async (extension, seed = {}) => {
   await seedStorage(extension, {
     protection_mode: "per_site",
     site_decisions: {},
-    site_evidence: {},
     ...seed,
   });
   const page = await extension.context.newPage();
@@ -113,7 +114,7 @@ test("per-site decisions and evidence render protected, left-off and seen sectio
       "a.example": decision("on"),
       "b.example": decision("off", NOW - 240_000),
     },
-    site_evidence: {
+    evidence: {
       "a.example": probeEvidence({
         compat: { password_field: 1 },
         device: { canvas: 1 },
@@ -175,7 +176,7 @@ test("search filters rows by site, keeps section headings and shows a no-match s
       "alpha.example": decision("on"),
       "beta.example": decision("off"),
     },
-    site_evidence: {
+    evidence: {
       "alpha.example": probeEvidence({ ids: { a: 1 }, total: 10 }),
       "beta.example": probeEvidence({ ids: { b: 1 }, total: 4 }),
       "gamma.example": probeEvidence({ ids: { c: 1 }, total: 7 }),
@@ -214,7 +215,7 @@ test("row actions update storage and move rows between sections", async ({ exten
       "a.example": decision("on"),
       "b.example": decision("off"),
     },
-    site_evidence: {
+    evidence: {
       "a.example": probeEvidence({ ids: { x: 1 }, total: 20 }),
       "b.example": probeEvidence({ ids: { y: 1 }, total: 6 }),
       "c.example": probeEvidence({ ids: { z: 1 }, total: 9 }),
@@ -241,7 +242,7 @@ test("switching modes shows paused origins and keeps per-site decisions", async 
   const { page } = await openSites(extension, {
     protection_mode: "per_site",
     site_decisions: { "a.example": decision("on") },
-    site_evidence: { "a.example": probeEvidence({ ids: { x: 1 }, total: 25 }) },
+    evidence: { "a.example": probeEvidence({ ids: { x: 1 }, total: 25 }) },
     disabled_origins: {
       "https://paused-one.example": true,
       "https://paused-two.example": true,
@@ -324,7 +325,7 @@ test("Forget undecided sites needs two clicks, times out, and clears only seen e
       "c.example": decision("off"),
       "d.example": decision("off"),
     },
-    site_evidence: {
+    evidence: {
       "a.example": probeEvidence({ ids: { a: 1 }, total: 10 }),
       "b.example": probeEvidence({ ids: { b: 1 }, total: 10 }),
       "c.example": probeEvidence({ ids: { c: 1 }, total: 10 }),
@@ -344,7 +345,7 @@ test("Forget undecided sites needs two clicks, times out, and clears only seen e
   await expect(page.locator("#section-on tbody tr")).toHaveCount(2);
   await expect(page.locator("#section-off tbody tr")).toHaveCount(2);
   await expect(page.locator("#section-seen tbody tr")).toHaveCount(2);
-  expect(Object.keys(await siteEvidence(page)).sort()).toEqual([
+  expect(Object.keys(await allSiteEvidence(page)).sort()).toEqual([
     "a.example",
     "b.example",
     "c.example",
@@ -356,7 +357,7 @@ test("Forget undecided sites needs two clicks, times out, and clears only seen e
   await page.click("#clear-seen");
   await page.click("#clear-seen");
   await expect
-    .poll(async () => Object.keys(await siteEvidence(page)).sort())
+    .poll(async () => Object.keys(await allSiteEvidence(page)).sort())
     .toEqual(["a.example", "b.example", "c.example", "d.example"]);
   await expect(page.locator("#section-on tbody tr")).toHaveCount(2);
   await expect(page.locator("#section-off tbody tr")).toHaveCount(2);
@@ -380,7 +381,7 @@ test("Clear all decisions needs two clicks and keeps evidence", async ({ extensi
       "c.example": decision("off"),
       "d.example": decision("off"),
     },
-    site_evidence: {
+    evidence: {
       "a.example": probeEvidence({ ids: { a: 1 }, total: 10 }),
       "b.example": probeEvidence({ ids: { b: 1 }, total: 10 }),
       "c.example": probeEvidence({ ids: { c: 1 }, total: 10 }),
@@ -395,7 +396,7 @@ test("Clear all decisions needs two clicks and keeps evidence", async ({ extensi
   await expect(page.locator("#clear-all")).toHaveText("Click again to confirm");
   await page.click("#clear-all");
   await expect.poll(async () => Object.keys(await siteDecisions(page)).sort()).toEqual([]);
-  expect(Object.keys(await siteEvidence(page)).sort()).toEqual([
+  expect(Object.keys(await allSiteEvidence(page)).sort()).toEqual([
     "a.example",
     "b.example",
     "c.example",
@@ -414,37 +415,29 @@ test("storage changes from another context re-render the open page", async ({ ex
   const { page } = await openSites(extension, {
     protection_mode: "per_site",
     site_decisions: { "a.example": decision("on") },
-    site_evidence: { "a.example": probeEvidence({ ids: { x: 1 }, total: 12 }) },
+    evidence: { "a.example": probeEvidence({ ids: { x: 1 }, total: 12 }) },
   });
 
   await expect(page.locator('#section-on tr[data-site="a.example"]')).toBeVisible();
 
-  await extension.serviceWorker.evaluate(() =>
-    chrome.storage.local.set({
-      site_decisions: {
-        "reactive.example": { at: Date.now(), source: "popup", state: "on" },
-      },
-      site_evidence: {
-        "reactive.example": {
-          compat: {},
-          device: {},
-          firstSeen: Date.now() - 1000,
-          lastSeen: Date.now(),
-          pages: 1,
-          probes: { ids: { beta: 1 }, pathKinds: {}, total: 7, vectors: { fetch: 1 } },
-          replay: {},
-          uaReads: 1,
-          vendors: { fingerprintjs: 1 },
-        },
-      },
-    })
-  );
+  await seedStorage(extension, {
+    site_decisions: { "reactive.example": decision("on") },
+    evidence: { "reactive.example": probeEvidence({ total: 7 }) },
+  });
 
   await expect(page.locator('#section-on tr[data-site="reactive.example"]')).toBeVisible({
     timeout: 1000,
   });
   await expect(page.locator('#section-on tr[data-site="a.example"]')).toHaveCount(0);
   await expect(page.locator("#summary")).toContainText("1 site protected");
+
+  // A scout update changes no settings, just one site's record.
+  await seedStorage(extension, {
+    evidence: { "reactive.example": probeEvidence({ total: 19 }) },
+  });
+  await expect(page.locator('tr[data-site="reactive.example"] .site-evidence')).toContainText(
+    "19 extension checks"
+  );
 });
 
 test("odd decisions, junk evidence and very long site names render without page errors", async ({
@@ -458,7 +451,7 @@ test("odd decisions, junk evidence and very long site names render without page 
       "127.0.0.1": { at: -5, state: "on" },
       [LONG_SITE]: decision("on"),
     },
-    site_evidence: {
+    evidence: {
       "a.example": {
         compatKeys: null,
         deviceKeys: {},
@@ -502,7 +495,7 @@ test("the sites page makes no external requests", async ({ extension }) => {
   await seedStorage(extension, {
     protection_mode: "per_site",
     site_decisions: { "a.example": decision("on") },
-    site_evidence: { "a.example": probeEvidence({ ids: { x: 1 }, total: 3 }) },
+    evidence: { "a.example": probeEvidence({ ids: { x: 1 }, total: 3 }) },
   });
   const page = await extension.context.newPage();
   const requests = [];

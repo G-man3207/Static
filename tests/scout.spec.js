@@ -6,9 +6,9 @@
 // and then loads a page. Those pages run the scout stack only:
 //   MAIN:     block_utils.js, signals.js, scout.js, scout_probes.js, scout_signals.js
 //   ISOLATED: lists.js, bridge.js
-// Evidence is read from chrome.storage.local["site_evidence"][<site>].
+// Evidence is read from chrome.storage.local["site_evidence:<site>"].
 const { expect, test } = require("./helpers/extension-fixture");
-const { setProtectionMode, siteEvidence } = require("./helpers/extension");
+const { allSiteEvidence, setProtectionMode, siteEvidence } = require("./helpers/extension");
 const { startFixtureServer } = require("./helpers/server");
 
 const fs = require("fs");
@@ -325,9 +325,7 @@ test("caps probe volume, ids and vectors", async ({ extension }) => {
     expect(probeTotal(evidence)).toBeGreaterThanOrEqual(5000);
     expect(Object.keys(evidence.probes.ids).length).toBeLessThanOrEqual(300);
     expect(Object.keys(evidence.probes.vectors).length).toBeLessThanOrEqual(24);
-    const stored = await extension.serviceWorker.evaluate(async () =>
-      JSON.stringify((await chrome.storage.local.get({ site_evidence: {} })).site_evidence)
-    );
+    const stored = JSON.stringify(await allSiteEvidence(extension.serviceWorker));
     expect(stored.length).toBeLessThan(400 * 1024);
   } finally {
     await page.close();

@@ -116,7 +116,7 @@ The settings and evidence keys below use `chrome.storage.local`. The optional
 | ------------------------ | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `protection_mode`        | `"per_site"`          | `"per_site"` \| `"always"`                                                                                                                                                                                                                                     |
 | `site_decisions`         | `{}`                  | `{ [siteKey]: { state: "on"\|"off", at: number, source: "popup"\|"sites-page", probesAt?: number } }`, max 250 `on` + 250 `off` (`MAX_SITE_DECISIONS`, one cap per state), newest kept; `probesAt` records the observed probe total when the site was left off |
-| `site_evidence`          | `{}`                  | `{ [siteKey]: Evidence }`, max 200 sites (`MAX_EVIDENCE_SITES`), least recently seen evicted                                                                                                                                                                   |
+| `site_evidence:<site>`   | absent                | `Evidence` per site key, max 200 sites (`MAX_EVIDENCE_SITES`), least recently seen evicted                                                                                                                                                                     |
 | `onboarding_dismissed`   | `false`               | bool                                                                                                                                                                                                                                                           |
 | `ruleset_prefs`          | `null` until captured | `{ fingerprint_vendors: bool, captcha_vendors: bool }` — today's per-ruleset intent; captured once from `getEnabledRulesets()` so upgrades keep the old choice                                                                                                 |
 | `ruleset_prefs_captured` | `false`               | bool                                                                                                                                                                                                                                                           |
@@ -131,6 +131,13 @@ evidence handler writes `tab_seen`; the UA-header reconciler writes
 | `header_rules_mode` | `"per_site"` \| `"always"`                                                   | Marks which key shape `header_rules` uses (site keys vs origins), so a mode switch rebuilds    |
 
 `tab_seen` is dropped for a tab when that tab closes or navigates, and by **Clear log**.
+
+On upgrade the worker splits the old `site_evidence` map into one local key
+per site before processing queued batches. At startup it rebuilds a small
+in-memory index of `lastSeen` timestamps. Each batch reads and writes only
+its site's record and, when there are probes to count, `tab_seen` in the same
+storage calls. Exceeding the cap also removes the oldest records. The raw
+export still groups the records by site key under `siteEvidence`.
 
 `Evidence`:
 
@@ -800,7 +807,7 @@ Every message carries its `type`; the handler table is `messageHandlers` in
 | `static_probe_blocked`                                                                                                     | existing                                        | —                                                                                                | full stack                                                                                                                                                                                                              |
 | `static_site_evidence`                                                                                                     | `{probes, overflow, signals}`                   | —                                                                                                | scout; not gated on `disabled`. `probes` entries are `{url, where, count}`, `signals` is `{uaReads, vendors, device, replay, compat}` deltas                                                                            |
 | `static_export_log`                                                                                                        | —                                               | 2.7 payload plus `protectionMode`, `rulesetPrefs`, `siteDecisions`, `siteEvidence` in `per_site` | raw export only; `always` payload is the 2.7 shape                                                                                                                                                                      |
-| `static_clear_log`                                                                                                         | —                                               | `{ok:true}`                                                                                      | 2.7 clear plus `site_evidence` and `tab_seen`; decisions and mode stay                                                                                                                                                  |
+| `static_clear_log`                                                                                                         | —                                               | `{ok:true}`                                                                                      | 2.7 clear plus `site_evidence:<site>` and `tab_seen`; decisions and mode stay                                                                                                                                           |
 | `static_set_noise`, `static_set_replay`, `static_set_fingerprint`, `static_set_research_logging`, `static_set_diagnostics` | existing                                        | existing                                                                                         | unchanged                                                                                                                                                                                                               |
 
 `static_set_site_decision` with `"on"` adds/overwrites a decision and drops any
@@ -1187,7 +1194,7 @@ Layout:
   `#clear-all` "Clear all decisions". Both need two clicks within 4 s: first click
   arms and changes the label to "Click again to confirm", second sends
   `static_clear_site_decisions` with `scope: "seen"` / `"all"`. Timeout or success
-  restores the label. "Forget undecided sites" removes `site_evidence` entries
+  restores the label. "Forget undecided sites" removes `site_evidence:<site>` entries
   whose site has no `on`/`off` decision.
   "Clear all decisions" empties `site_decisions` only — evidence stays, so every
   previously decided site reappears under **Seen here, no decision**. Both actions
@@ -1222,7 +1229,7 @@ caution }` (or null).
   `Enable` sends the legacy `static_set_site_disabled` `{origin, disabled:false}`.
   The worker normalises the stored `source` to `"sites-page"` for these requests
   (see the messages table).
-- Storage changes (`site_decisions`, `protection_mode`, `site_evidence`,
+- Storage changes (`site_decisions`, `protection_mode`, `site_evidence:<site>`,
   `disabled_origins`) from another surface schedule a debounced (150 ms) re-fetch;
   the page also re-renders locally after each mutation.
 - Row rendering is defensive: junk evidence, negative/non-numeric timestamps,
@@ -1270,7 +1277,7 @@ compat categories, or a strong device surface). Sites with no evidence show
   globals. The scoped rule sets are per-site only;
 - the badge is the 2.7 badge (blocked count / `OFF` / `!`), not the amber observed
   count;
-- no scout registrations run and nothing writes `site_evidence`. The stored
+- no scout registrations run and no new evidence is collected. The stored
   `site_decisions` map and any evidence from per-site mode are left untouched, so
   switching back to `per_site` loses nothing.
 
@@ -1298,7 +1305,7 @@ and [PRIVACY.md](../PRIVACY.md); this section is the design constraint the imple
   extension URL), `input` `type`/`autocomplete`/`name` (to classify a field),
   and the current path (to classify a flow). It never stores those values.
 - Evidence is capped and evicted; clearing the probe log in the popup also clears
-  `site_evidence`.
+  `site_evidence:<site>`.
 - Export: in `per_site` mode the raw `static_export_log` payload gains
   `protectionMode: "per_site"`, `rulesetPrefs`, `siteDecisions` (site + state +
   timestamp + source, and the left-off `probesAt` baseline) and `siteEvidence`
@@ -1460,7 +1467,7 @@ Manual release checks:
    header rules are rebuilt from scratch (no stale origin-keyed rule keeps
    spoofing), and ruleset toggles do not flip.
 6. Clear log: the sites page's **Seen here, no decision** list empties (decisions
-   stay), and `site_evidence` / `tab_seen` are gone from storage. **Clear all
+   stay), and `site_evidence:<site>` / `tab_seen` are gone from storage. **Clear all
    decisions** leaves evidence in place and the previously decided rows reappear
    under **Seen here**.
 7. Upgrade check: install 2.7 with a paused origin and a disabled ruleset, update

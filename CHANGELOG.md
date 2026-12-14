@@ -14,6 +14,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 - The page, network headers, and popup now use the same User-Agent and Client Hints
   profile. After a version or brand change, Static discards outdated origin rules
   instead of restoring them on startup ([#34](https://github.com/G-man3207/Static/issues/34)).
+- Scout batches now update only the current site's evidence and save tab counters
+  in the same write. Existing evidence is migrated automatically; the 200-site
+  limit and export format are unchanged ([#33](https://github.com/G-man3207/Static/issues/33)).
 
 ## [2.8.1] — 2026-11-13
 
