@@ -611,6 +611,12 @@ sync, so `launchExtension()` is in Every site mode by default. Specs that need t
 the local fixture server, so subdomain and site-key behavior runs without DNS. `tests/e2e-specs.txt` stays the single list read by
 `package.json` and `gate.sh`, and includes the new specs (see [Layout](#layout)).
 
+The fingerprint masking and vector specs check browser support on a control document loaded
+without Static's content scripts, then reload the same URL with masking enabled. Only the five
+WebGL tests, the offline audio test, and the OffscreenCanvas test can skip, and only if Chromium
+lacks the corresponding capability on the control document. Playwright reports those skips.
+A missing or broken API after masking fails the test.
+
 Use Node.js 20 or newer for Playwright. Install dependencies and the matching Chromium build after cloning or updating Playwright:
 
 ```bash

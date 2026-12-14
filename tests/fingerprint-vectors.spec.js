@@ -1,19 +1,13 @@
-const { expect, test } = require("./helpers/extension-fixture");
+const { expect, test } = require("./helpers/fingerprint-fixture");
 const { enableFingerprintMask } = require("./helpers/extension");
 
-test("Fingerprint masking returns standard keyboard layout", async ({ extension, server }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-
+test("Fingerprint masking returns standard keyboard layout", async ({ extension, page }) => {
+  expect(await page.evaluate(() => typeof navigator.keyboard?.getLayoutMap)).toBe("function");
   await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(async () => {
-    if (!navigator.keyboard || !navigator.keyboard.getLayoutMap) {
-      return { skipped: true };
-    }
     const map = await navigator.keyboard.getLayoutMap();
     return {
-      skipped: false,
       hasKeyA: map.has("KeyA"),
       keyA: map.get("KeyA"),
       keyZ: map.get("KeyZ"),
@@ -22,7 +16,6 @@ test("Fingerprint masking returns standard keyboard layout", async ({ extension,
     };
   });
 
-  if (result.skipped) return;
   expect(result.hasKeyA).toBe(true);
   expect(result.keyA).toBe("KeyA");
   expect(result.keyZ).toBe("KeyZ");
@@ -30,48 +23,37 @@ test("Fingerprint masking returns standard keyboard layout", async ({ extension,
   expect(result.size).toBeGreaterThan(40);
 });
 
-test("Fingerprint masking empties media device enumeration", async ({ extension, server }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-
+test("Fingerprint masking empties media device enumeration", async ({ extension, page }) => {
+  expect(await page.evaluate(() => typeof navigator.mediaDevices?.enumerateDevices)).toBe(
+    "function"
+  );
   await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(async () => {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
-      return { skipped: true };
-    }
     const devices = await navigator.mediaDevices.enumerateDevices();
     return {
-      skipped: false,
       length: devices.length,
       isArray: Array.isArray(devices),
     };
   });
 
-  if (result.skipped) return;
   expect(result.length).toBe(0);
   expect(result.isArray).toBe(true);
 });
 
 test("Fingerprint masking standardizes permissions.query responses", async ({
   extension,
-  server,
+  page,
 }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-
+  expect(await page.evaluate(() => typeof navigator.permissions?.query)).toBe("function");
   await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(async () => {
-    if (!navigator.permissions || !navigator.permissions.query) {
-      return { skipped: true };
-    }
     const notifications = await navigator.permissions.query({ name: "notifications" });
     const clipboard = await navigator.permissions.query({ name: "clipboard-read" });
     const camera = await navigator.permissions.query({ name: "camera" });
     const microphone = await navigator.permissions.query({ name: "microphone" });
     return {
-      skipped: false,
       notificationState: notifications.state,
       notificationName: notifications.name,
       clipboardState: clipboard.state,
@@ -83,7 +65,6 @@ test("Fingerprint masking standardizes permissions.query responses", async ({
     };
   });
 
-  if (result.skipped) return;
   expect(result.notificationState).toBe("prompt");
   expect(result.notificationName).toBe("notifications");
   expect(result.clipboardState).toBe("prompt");
@@ -133,7 +114,7 @@ test("Fingerprint masking leaves prefers-color-scheme to the browser", async ({
 
   await enableFingerprintMask(extension, page);
 
-  for (const colorScheme of ["light", "dark"]) {
+  for (const colorScheme of /** @type {const} */ (["light", "dark"])) {
     await page.emulateMedia({ colorScheme });
     const result = await page.evaluate(() => {
       const style = document.createElement("style");
@@ -159,39 +140,36 @@ test("Fingerprint masking leaves prefers-color-scheme to the browser", async ({
 
 test("Fingerprint masking masks uaFullVersion in high entropy values", async ({
   extension,
-  server,
+  page,
 }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-
+  expect(await page.evaluate(() => typeof navigator.userAgentData?.getHighEntropyValues)).toBe(
+    "function"
+  );
   await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(async () => {
-    if (!navigator.userAgentData || !navigator.userAgentData.getHighEntropyValues) {
-      return { skipped: true };
-    }
     const values = await navigator.userAgentData.getHighEntropyValues(["uaFullVersion"]);
     return {
-      skipped: false,
       uaFullVersion: values.uaFullVersion,
     };
   });
 
-  if (result.skipped) return;
   expect(result.uaFullVersion).toBe("152.0.0.0");
 });
 
 test("Fingerprint masking returns plausible mediaCapabilities info", async ({
   extension,
-  server,
+  page,
 }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-
+  expect(await page.evaluate(() => typeof navigator.mediaCapabilities?.decodingInfo)).toBe(
+    "function"
+  );
+  expect(await page.evaluate(() => typeof navigator.mediaCapabilities?.encodingInfo)).toBe(
+    "function"
+  );
   await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(async () => {
-    if (!navigator.mediaCapabilities) return { skipped: true };
     const decoding = await navigator.mediaCapabilities.decodingInfo({
       type: "file",
       video: {
@@ -213,7 +191,6 @@ test("Fingerprint masking returns plausible mediaCapabilities info", async ({
       },
     });
     return {
-      skipped: false,
       decodingSupported: decoding.supported,
       decodingSmooth: decoding.smooth,
       decodingPowerEfficient: decoding.powerEfficient,
@@ -223,7 +200,6 @@ test("Fingerprint masking returns plausible mediaCapabilities info", async ({
     };
   });
 
-  if (result.skipped) return;
   expect(result.decodingSupported).toBe(true);
   expect(result.decodingSmooth).toBe(true);
   expect(result.decodingPowerEfficient).toBe(true);
@@ -232,20 +208,11 @@ test("Fingerprint masking returns plausible mediaCapabilities info", async ({
   expect(result.encodingPowerEfficient).toBe(true);
 });
 
-test("Fingerprint masking hides WebGPU adapter behind null", async ({ extension, server }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-
+test("Fingerprint masking hides WebGPU adapter behind null", async ({ extension, page }) => {
+  expect(await page.evaluate(() => typeof navigator.gpu?.requestAdapter)).toBe("function");
   await enableFingerprintMask(extension, page);
 
-  const result = await page.evaluate(async () => {
-    if (!navigator.gpu) return { skipped: true };
-    const adapter = await navigator.gpu.requestAdapter();
-    return { skipped: false, adapter };
-  });
-
-  if (result.skipped) return;
-  expect(result.adapter).toBeNull();
+  expect(await page.evaluate(() => navigator.gpu.requestAdapter())).toBeNull();
 });
 
 test("Fingerprint masking hides hardware availability APIs", async ({ extension, server }) => {
@@ -275,45 +242,29 @@ test("Fingerprint masking hides hardware availability APIs", async ({ extension,
 
 test("Fingerprint masking returns false for navigator.javaEnabled()", async ({
   extension,
-  server,
+  page,
 }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-
-  await extension.serviceWorker.evaluate(async () => {
-    await chrome.storage.local.set({ fingerprint_mode: "mask" });
-    const tabs = await chrome.tabs.query({});
-    await Promise.all(
-      tabs.map((tab) =>
-        tab.id == null
-          ? null
-          : chrome.tabs.sendMessage(tab.id, { type: "static_persona_update" }).catch(() => {})
-      )
-    );
-  });
+  expect(await page.evaluate(() => typeof navigator.javaEnabled)).toBe("function");
+  await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(() => {
-    if (typeof navigator.javaEnabled !== "function") return { skipped: true };
     const maskedValue = navigator.javaEnabled();
     const toStringResult = Function.prototype.toString.call(navigator.javaEnabled);
-    return { skipped: false, maskedValue, toStringResult };
+    return { maskedValue, toStringResult };
   });
 
-  if (result.skipped) return;
   expect(result.maskedValue).toBe(false);
   expect(result.toStringResult).toContain("[native code]");
 });
 
 test("Fingerprint masking suppresses RTCPeerConnection ICE candidate listeners", async ({
   extension,
-  server,
+  page,
 }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
+  expect(await page.evaluate(() => typeof RTCPeerConnection)).toBe("function");
   await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(async () => {
-    if (typeof RTCPeerConnection === "undefined") return { skipped: true };
     const pc = new RTCPeerConnection({ iceServers: [] });
     let iceCandidateFired = false;
     pc.addEventListener("icecandidate", () => {
@@ -326,16 +277,14 @@ test("Fingerprint masking suppresses RTCPeerConnection ICE candidate listeners",
       setTimeout(resolve, 200);
     });
     pc.close();
-    return { skipped: false, iceCandidateFired };
+    return { iceCandidateFired };
   });
 
-  if (result.skipped) return;
   expect(result.iceCandidateFired).toBe(false);
 });
 
-test("Fingerprint masking standardizes AudioContext sampleRate", async ({ extension, server }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
+test("Fingerprint masking standardizes AudioContext sampleRate", async ({ extension, page }) => {
+  expect(await page.evaluate(() => typeof AudioContext)).toBe("function");
   await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(() => {
@@ -348,9 +297,7 @@ test("Fingerprint masking standardizes AudioContext sampleRate", async ({ extens
       }
       return null;
     };
-    const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext;
-    if (!Ctor) return { skipped: true };
-    const ctx = new Ctor();
+    const ctx = new AudioContext();
     const sampleRate = ctx.sampleRate;
     const sampleRateDesc = descriptorFor(ctx, "sampleRate");
     const getterStr =
@@ -358,62 +305,50 @@ test("Fingerprint masking standardizes AudioContext sampleRate", async ({ extens
         ? Function.prototype.toString.call(sampleRateDesc.get)
         : "";
     ctx.close();
-    return { skipped: false, sampleRate, getterStr };
+    return { sampleRate, getterStr };
   });
 
-  if (result.skipped) return;
   expect(result.sampleRate).toBe(48000);
   expect(result.getterStr).toContain("[native code]");
 });
 
 test("Fingerprint masking standardizes AudioContext baseLatency and outputLatency", async ({
   extension,
-  server,
+  page,
 }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
+  expect(await page.evaluate(() => typeof AudioContext)).toBe("function");
   await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(() => {
-    const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext;
-    if (!Ctor) return { skipped: true };
-    const ctx = new Ctor();
+    const ctx = new AudioContext();
     const baseLatency = ctx.baseLatency;
     const outputLatency = ctx.outputLatency;
     ctx.close();
-    return { skipped: false, baseLatency, outputLatency };
+    return { baseLatency, outputLatency };
   });
 
-  if (result.skipped) return;
-  expect(result.baseLatency).toBeGreaterThan(0);
-  expect(typeof result.baseLatency).toBe("number");
-  expect(result.outputLatency).toBeGreaterThan(0);
-  expect(typeof result.outputLatency).toBe("number");
+  expect(result).toEqual({ baseLatency: 0.005, outputLatency: 0.01 });
 });
 
-test("Fingerprint masking perturbs Canvas measureText results", async ({ extension, server }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
+test("Fingerprint masking keeps Canvas measureText widths usable and stable", async ({
+  extension,
+  page,
+}) => {
+  const measure = () =>
+    page.evaluate(() => {
+      const ctx = document.createElement("canvas").getContext("2d");
+      ctx.font = "16px Arial";
+      return ctx.measureText("hello").width;
+    });
+  const plain = await measure();
+  expect(plain).toBeGreaterThan(0);
   await enableFingerprintMask(extension, page);
 
-  const offValue = await page.evaluate(() => {
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d");
-    ctx.font = "16px Arial";
-    const metrics = ctx.measureText("hello");
-    return metrics.width;
-  });
-
-  const onValue = await page.evaluate(() => {
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d");
-    ctx.font = "16px Arial";
-    const metrics = ctx.measureText("hello");
-    return metrics.width;
-  });
-
-  if (typeof offValue !== "number" || typeof onValue !== "number") return;
-  expect(typeof onValue).toBe("number");
+  const masked = await measure();
+  expect(masked).toBeGreaterThan(0);
+  // The seeded adjustment can be zero, but never exceeds two 1/32 px steps.
+  expect(Math.abs(masked - plain)).toBeLessThanOrEqual(2 / 32);
+  expect(await measure()).toBe(masked);
 });
 
 test("Fingerprint masking standardizes media canPlayType responses", async ({
@@ -472,35 +407,19 @@ test("Fingerprint masking standardizes window outer dimensions", async ({ extens
   expect(result.outerHeight).toBe(1080);
 });
 
-test("Fingerprint masking returns standard productSub", async ({ extension, server }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
+test("Fingerprint masking returns standard productSub", async ({ extension, page }) => {
+  expect(await page.evaluate(() => typeof navigator.productSub)).toBe("string");
   await enableFingerprintMask(extension, page);
 
-  const result = await page.evaluate(() => {
-    if (typeof navigator.productSub === "undefined") return { skipped: true };
-    return { skipped: false, value: navigator.productSub };
-  });
-
-  if (result.skipped) return;
-  expect(result.value).toBe("20030107");
+  expect(await page.evaluate(() => navigator.productSub)).toBe("20030107");
 });
 
-test("Fingerprint masking standardizes WebGL getContextAttributes", async ({
-  extension,
-  server,
-}) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-  await enableFingerprintMask(extension, page);
-
-  const result = await page.evaluate(() => {
+test("Fingerprint masking standardizes WebGL getContextAttributes", async ({ webglPage }) => {
+  const result = await webglPage.evaluate(() => {
     const canvas = document.createElement("canvas");
     const gl = canvas.getContext("webgl");
-    if (!gl) return { skipped: true };
     const attrs = gl.getContextAttributes();
     return {
-      skipped: false,
       alpha: attrs.alpha,
       antialias: attrs.antialias,
       depth: attrs.depth,
@@ -509,7 +428,6 @@ test("Fingerprint masking standardizes WebGL getContextAttributes", async ({
     };
   });
 
-  if (result.skipped) return;
   expect(result.alpha).toBe(true);
   expect(result.antialias).toBe(true);
   expect(result.depth).toBe(true);
@@ -517,89 +435,61 @@ test("Fingerprint masking standardizes WebGL getContextAttributes", async ({
   expect(result.premultipliedAlpha).toBe(true);
 });
 
-test("Fingerprint masking standardizes WebGL getExtension responses", async ({
-  extension,
-  server,
-}) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-  await enableFingerprintMask(extension, page);
-
-  const result = await page.evaluate(() => {
+test("Fingerprint masking standardizes WebGL getExtension responses", async ({ webglPage }) => {
+  const result = await webglPage.evaluate(() => {
     const canvas = document.createElement("canvas");
     const gl = canvas.getContext("webgl");
-    if (!gl) return { skipped: true };
     const debugExt = gl.getExtension("WEBGL_debug_renderer_info");
     const missingExt = gl.getExtension("FAKE_extension_xyz");
     return {
-      skipped: false,
       debugIsObject: debugExt !== null && typeof debugExt === "object",
       missingIsNull: missingExt === null,
     };
   });
 
-  if (result.skipped) return;
   expect(result.debugIsObject).toBe(true);
   expect(result.missingIsNull).toBe(true);
 });
 
-test("Fingerprint masking standardizes Notification.permission", async ({ extension, server }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
+test("Fingerprint masking standardizes Notification.permission", async ({ extension, page }) => {
+  expect(await page.evaluate(() => typeof window.Notification?.permission)).toBe("string");
   await enableFingerprintMask(extension, page);
 
-  const result = await page.evaluate(() => {
-    if (typeof Notification === "undefined") return { skipped: true };
-    return { skipped: false, permission: Notification.permission };
-  });
-
-  if (result.skipped) return;
-  expect(result.permission).toBe("default");
+  expect(await page.evaluate(() => Notification.permission)).toBe("default");
 });
 
-test("Fingerprint masking strips navigator.oscpu and navigator.buildID", async ({
+test("Fingerprint masking does not expose Firefox-only navigator fields in Chromium", async ({
   extension,
-  server,
+  page,
 }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
+  const fields = () =>
+    page.evaluate(() => ({ oscpu: navigator.oscpu, buildID: navigator.buildID }));
+  const plain = await fields();
+  expect(plain.oscpu).toBeUndefined();
+  expect(plain.buildID).toBeUndefined();
   await enableFingerprintMask(extension, page);
-
-  const result = await page.evaluate(() => ({
-    oscpu: navigator.oscpu,
-    buildID: navigator.buildID,
-  }));
-
-  if (result.oscpu !== undefined) expect(result.oscpu).toBe("");
-  if (result.buildID !== undefined) expect(result.buildID).toBe("");
+  expect(await fields()).toStrictEqual(plain);
 });
 
 test("Fingerprint masking silently returns null for non-numeric WebGL getParameter", async ({
-  extension,
-  server,
+  webglPage,
 }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-  await enableFingerprintMask(extension, page);
-
-  const result = await page.evaluate(() => {
+  const result = await webglPage.evaluate(() => {
     const canvas = document.createElement("canvas");
     const gl = canvas.getContext("webgl");
-    if (!gl) return { skipped: true };
 
+    // @ts-expect-error Exercise the masked response to a non-numeric GLenum.
     const invalidString = gl.getParameter("not_a_number");
     const invalidUndefined = gl.getParameter(undefined);
     const validVendor = gl.getParameter(gl.VENDOR);
 
     return {
-      skipped: false,
       invalidString,
       invalidUndefined,
       validVendor: typeof validVendor === "string",
     };
   });
 
-  if (result.skipped) return;
   expect(result.invalidString).toBeNull();
   expect(result.invalidUndefined).toBeNull();
   expect(result.validVendor).toBe(true);
