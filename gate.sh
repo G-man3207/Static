@@ -145,8 +145,10 @@ if $RUN_E2E; then
   # test:e2e) so the two never drift apart.
   E2E_SPECS="$(grep -v '^#' tests/e2e-specs.txt | grep -v '^$' | tr '\n' ' ')"
   if ${USE_DOCKER:-false}; then
+    # The image must contain the browser revision expected by the locked CLI.
+    PW_VERSION="$(node -p "require('./package-lock.json').packages['node_modules/playwright'].version")"
     docker run --rm --user "$(id -u):$(id -g)" --ipc=host -v "$PWD":/work -w /work --network host \
-      mcr.microsoft.com/playwright:v1.59.1-noble \
+      "mcr.microsoft.com/playwright:v${PW_VERSION}-resolute" \
       xvfb-run -a npx playwright test $E2E_SPECS --project=chromium 2>&1 && pass "E2E (Docker)" || fail "E2E (Docker)"
   else
     xvfb-run npx playwright test $E2E_SPECS --project=chromium 2>&1 && pass "E2E" || fail "E2E"

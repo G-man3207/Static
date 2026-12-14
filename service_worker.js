@@ -1820,7 +1820,10 @@ const fingerprintPersonaFor = async (origin) => {
 
 const originFromUrl = (url) => {
   try {
-    return new URL(url).origin;
+    // Only web tabs can run our content scripts. Chromium can also expose the
+    // popup's own chrome-extension:// URL, which must not get a site persona.
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : null;
   } catch {
     return null;
   }
