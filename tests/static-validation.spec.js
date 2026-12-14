@@ -1218,8 +1218,11 @@ test("U.sanitizeCssText rules out escape-heavy CSS quickly and remembers clean t
   }
   const timed = () => {
     const started = performance.now();
-    expect(U.sanitizeCssText(css)).toEqual({ text: css, url: "" });
-    return performance.now() - started;
+    const result = U.sanitizeCssText(css);
+    // Playwright's assertion on the large string can cost more than the sanitizer.
+    const elapsed = performance.now() - started;
+    expect(result).toEqual({ text: css, url: "" });
+    return elapsed;
   };
   const first = timed();
   const again = timed();

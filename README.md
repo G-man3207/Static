@@ -597,7 +597,7 @@ sync, so `launchExtension()` is in Every site mode by default. Specs that need t
 the local fixture server, so subdomain and site-key behavior runs without DNS. `tests/e2e-specs.txt` stays the single list read by
 `package.json` and `gate.sh`, and includes the new specs (see [Layout](#layout)).
 
-Install dependencies once:
+Use Node.js 20 or newer for Playwright. Install dependencies and the matching Chromium build after cloning or updating Playwright:
 
 ```bash
 npm ci
