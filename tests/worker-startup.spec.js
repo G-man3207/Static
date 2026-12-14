@@ -59,12 +59,15 @@ const bootWorker = (state, live = []) => {
   };
   const rules = new Map(live.map((rule) => [rule.id, rule]));
   const calls = { badges: 0, headers: 0, lists: 0, timings: [] };
+  const enabled = new Set(["fingerprint_vendors"]);
   const chrome = {
     declarativeNetRequest: {
       getDynamicRules: async () => [...rules.values()],
-      getEnabledRulesets: async () => ["fingerprint_vendors"],
-      async updateEnabledRulesets() {
+      getEnabledRulesets: async () => [...enabled],
+      async updateEnabledRulesets({ enableRulesetIds = [], disableRulesetIds = [] }) {
         calls.lists++;
+        for (const id of enableRulesetIds) enabled.add(id);
+        for (const id of disableRulesetIds) enabled.delete(id);
       },
       async updateDynamicRules({ addRules = [], removeRuleIds = [] }) {
         if (addRules.some((rule) => rule.action.type === "modifyHeaders")) calls.headers++;
@@ -88,9 +91,14 @@ const bootWorker = (state, live = []) => {
     },
   };
   const load = (file) => vm.runInContext(read(file), context, { filename: file });
+  const timers = new Set();
   const context = vm.createContext({
-    // Badge rendering runs on a separate debounce, outside the storage queue.
-    setTimeout: () => 1,
+    // Drive retries explicitly without waiting on the badge debounce.
+    setTimeout(callback) {
+      timers.add(callback);
+      return callback;
+    },
+    clearTimeout: (callback) => timers.delete(callback),
     TextEncoder,
     URL,
     chrome,
@@ -108,7 +116,21 @@ const bootWorker = (state, live = []) => {
     await vm.runInContext("writeChain", context);
   };
   load("service_worker.js");
-  return { calls, local, rules, runtime, settle, storageCalls };
+  const send = (msg) =>
+    new Promise((resolve) => {
+      runtime.onMessage.fire(msg, {}, resolve);
+    });
+  return {
+    calls,
+    dnr: chrome.declarativeNetRequest,
+    local,
+    rules,
+    runtime,
+    send,
+    settle,
+    storageCalls,
+    timers,
+  };
 };
 
 const prefs = { captcha_vendors: false, fingerprint_vendors: true };
@@ -131,6 +153,85 @@ test("one per-site wake rebuilds headers and scoped rules once, even on first in
   await worker.settle();
   expect(worker.calls).toMatchObject({ badges: 2, headers: 2, lists: 2 });
   expect(worker.rules.has(51001)).toBe(true);
+});
+
+const rejectScopedWrites = (worker) => {
+  const update = worker.dnr.updateDynamicRules;
+  worker.dnr.updateDynamicRules = async (change) => {
+    if (change.addRules?.some((rule) => rule.id >= 50000)) throw new Error("quota exceeded");
+    await update(change);
+  };
+
+  return () => {
+    worker.dnr.updateDynamicRules = update;
+  };
+};
+
+const runOnlyRetry = async (worker) => {
+  expect(worker.timers.size).toBe(1);
+  const [retry] = worker.timers;
+  worker.timers.delete(retry);
+  retry();
+  await worker.settle();
+  expect(worker.timers.size).toBe(0);
+};
+
+test("a failed site decision reports the error, keeps blocking and retries the saved sites", async () => {
+  const state = { ruleset_prefs: prefs, site_decisions: { "old.test": { state: "on" } } };
+  const worker = bootWorker(state);
+  await worker.settle();
+  const scoped = () => [...worker.rules.values()].filter((rule) => rule.id >= 50000);
+  const original = scoped();
+  expect(original.length).toBeGreaterThan(0);
+  const restore = rejectScopedWrites(worker);
+
+  const response = await worker.send({
+    type: "static_set_site_decision",
+    site: "new.test",
+    state: "on",
+  });
+  await worker.settle();
+  expect(response).toMatchObject({
+    ok: false,
+    saved: true,
+    error: expect.stringMatching(/network/i),
+  });
+  const overview = () => worker.send({ type: "static_get_sites_overview" });
+  expect((await overview()).protectionError).toBe(response.error);
+  expect(scoped()).toEqual(original);
+  expect(state.site_decisions["new.test"].state).toBe("on");
+  expect(state.header_rules["new.test"]).toBeDefined();
+
+  restore();
+  await runOnlyRetry(worker);
+  expect(scoped()).toHaveLength(original.length);
+  for (const rule of scoped()) {
+    expect(rule.condition.initiatorDomains).toEqual(["new.test", "old.test"]);
+  }
+  expect((await overview()).protectionError).toBeNull();
+});
+
+test("a permanent rejection retries once and a later mode change supersedes the failure", async () => {
+  const worker = bootWorker({
+    ruleset_prefs: prefs,
+    site_decisions: { "old.test": { state: "on" } },
+  });
+  await worker.settle();
+  rejectScopedWrites(worker);
+  const enable = () =>
+    worker.send({ type: "static_set_ruleset_enabled", id: "captcha_vendors", enabled: true });
+  expect(await enable()).toMatchObject({ ok: false, saved: true });
+  await runOnlyRetry(worker);
+  expect((await worker.send({ type: "static_get_sites_overview" })).protectionError).toMatch(
+    /network/i
+  );
+
+  expect(await enable()).toMatchObject({ ok: false });
+  expect(worker.timers.size).toBe(1);
+  const result = await worker.send({ type: "static_set_protection_mode", mode: "always" });
+  expect(result.ok).toBe(true);
+  expect(worker.timers.size).toBe(0);
+  expect(await worker.dnr.getEnabledRulesets()).toHaveLength(2);
 });
 
 test("an idle wake with saved preferences only writes one batch for all sites", async () => {

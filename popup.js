@@ -941,8 +941,8 @@ const setCurrentMode = (mode) => {
 const renderModeRow = (resp) => {
   setCurrentMode(modeForUi(resp));
   const note = document.getElementById("mode-note");
-  note.hidden = true;
-  note.textContent = "";
+  note.hidden = !resp?.protectionError;
+  note.textContent = resp?.protectionError || "";
 };
 
 const renderOnboarding = (resp) => {
@@ -969,6 +969,11 @@ const renderSitesLink = (resp) => {
 
 const renderRulesetPausedNote = (resp) => {
   const note = document.getElementById("rulesets-paused-note");
+  if (resp?.protectionError) {
+    note.hidden = false;
+    note.textContent = resp.protectionError;
+    return;
+  }
   if (!resp || !isHttpUrl(resp.origin)) {
     note.hidden = true;
     note.textContent = "";
@@ -1348,14 +1353,17 @@ const renderRulesets = (resp, enabledArr, counts) => {
       const desired = input.checked;
       input.disabled = true;
       try {
-        const saved = await chrome.runtime.sendMessage({
+        const response = await chrome.runtime.sendMessage({
           enabled: desired,
           id: meta.id,
           type: "static_set_ruleset_enabled",
         });
-        requireOk(saved);
-        const persisted = saved && saved.prefs && typeof saved.prefs[meta.id] === "boolean";
-        input.checked = persisted ? saved.prefs[meta.id] : desired;
+        // The preference can be saved even if the browser rejected the rules.
+        if (!response?.saved) requireOk(response);
+        input.checked = response.prefs?.[meta.id] ?? desired;
+        const details = { ...resp, protectionError: response.error };
+        renderModeRow(details);
+        renderRulesetPausedNote(details);
       } catch (e) {
         console.error("[Static] ruleset toggle failed", meta.id, e);
         input.checked = !desired;
@@ -1397,7 +1405,7 @@ const applySiteDecision = async (state) => {
   } catch (error) {
     console.error("[Static] site decision failed", error);
     setSiteActionsBusy(false);
-    setSiteNote("Static couldn't save that. Try again.");
+    setSiteNote(error.message || "Static couldn't save that. Try again.");
   }
 };
 
@@ -1416,8 +1424,10 @@ const handleSiteToggle = async () => {
       origin,
       type: "static_set_site_disabled",
     });
-    if (response && response.ok === false) {
-      throw new Error(response.error || "Static was not saved.");
+    if (response?.saved) {
+      renderModeRow({ mode: response.mode, protectionError: response.error });
+    } else {
+      requireOk(response);
     }
     renderSiteStatus(!enabled);
     // A paused site has no Static code left to update, so both directions
@@ -1447,7 +1457,7 @@ const handleModeChange = async (mode) => {
     window.close();
   } catch (error) {
     console.error("[Static] protection mode update failed", error);
-    note.textContent = "Static couldn't switch modes. Try again.";
+    note.textContent = error.message || "Static couldn't switch modes. Try again.";
     note.hidden = false;
   } finally {
     perSiteButton.disabled = false;
@@ -1496,7 +1506,7 @@ const handleOnboardingAlways = async () => {
     window.close();
   } catch (error) {
     console.error("[Static] onboarding mode switch failed", error);
-    setOnboardingNote("Static couldn't switch modes. Try again.");
+    setOnboardingNote(error.message || "Static couldn't switch modes. Try again.");
   } finally {
     setOnboardingBusy(false);
   }

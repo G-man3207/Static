@@ -348,6 +348,7 @@ const normalizeOverview = (raw) => {
     mode: data.mode === "always" ? "always" : "per_site",
     paused: originList(data.paused),
     protected: protectedEntries,
+    protectionError: data.protectionError,
     seen: seenEntries,
   };
 };
@@ -610,7 +611,8 @@ const applyOverview = (overview) => {
   byId("site-lists").hidden = false;
   byId("error-card").hidden = true;
   byId("mode-error").hidden = true;
-  hideActionError();
+  if (overview.protectionError) showActionError(overview.protectionError);
+  else hideActionError();
   renderAll();
 };
 
@@ -633,13 +635,18 @@ const loadOverview = async ({ showLoading = false } = {}) => {
   }
 };
 
+// A saved change needs a fresh overview even if applying the network rules
+// failed. The overview includes the warning until the next successful apply.
+const requireSaved = (response) => {
+  if (response?.ok === false && !response.saved) throw new Error(response.error || "Save failed");
+};
+
 const runAction = async (button, send) => {
   if (button && button.disabled) return;
   if (button) button.disabled = true;
   hideActionError();
   try {
-    const response = await send();
-    if (response && response.ok === false) throw new Error(response.error || "action failed");
+    requireSaved(await send());
     const loaded = await loadOverview();
     if (!loaded && button) button.disabled = false;
   } catch (error) {
@@ -673,7 +680,7 @@ const changeMode = async (mode) => {
   byId("mode-error").hidden = true;
   try {
     const response = await chrome.runtime.sendMessage({ mode, type: "static_set_protection_mode" });
-    if (response && response.ok === false) throw new Error(response.error || "mode change failed");
+    requireSaved(response);
     view.mode = mode;
     await loadOverview();
   } catch (error) {
@@ -713,7 +720,7 @@ const runClear = async (scope) => {
       scope,
       type: "static_clear_site_decisions",
     });
-    if (response && response.ok === false) throw new Error(response.error || "clear failed");
+    requireSaved(response);
     await loadOverview();
   } catch (error) {
     console.error("[Static] clearing site decisions failed", error);
@@ -751,7 +758,7 @@ const enableAllPaused = async () => {
         origin,
         type: "static_set_site_disabled",
       });
-      if (response && response.ok === false) throw new Error(response.error || "enable failed");
+      requireSaved(response);
     }
     await loadOverview();
   } catch (error) {

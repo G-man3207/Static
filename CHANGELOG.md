@@ -17,6 +17,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 - Scout batches now update only the current site's evidence and save tab counters
   in the same write. Existing evidence is migrated automatically; the 200-site
   limit and export format are unchanged ([#33](https://github.com/G-man3207/Static/issues/33)).
+- A rejected per-site network update no longer removes working vendor rules or
+  reports success. Static warns when a saved change could not be applied and
+  retries automatically ([#30](https://github.com/G-man3207/Static/issues/30)).
 
 ## [2.8.1] — 2026-11-13
 
