@@ -15,12 +15,7 @@ const SEEN_LIMIT = 50;
 const CONFIRM_TIMEOUT_MS = 4000;
 const STORAGE_DEBOUNCE_MS = 150;
 const DEFAULT_CAPS = { decisions: 250, evidence: 200 };
-const WATCHED_KEYS = new Set([
-  "disabled_origins",
-  "protection_mode",
-  "site_decisions",
-  "site_evidence",
-]);
+const WATCHED_KEYS = new Set(["disabled_origins", "protection_mode", "site_decisions"]);
 const DEVICE_STRONG = new Set(["audio", "canvas", "fonts", "webgl"]);
 const MODE_BUTTONS = ["mode-per-site", "mode-always"];
 
@@ -812,7 +807,7 @@ const bindStorage = () => {
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== "local") return;
     const changed = Object.keys(changes);
-    if (!changed.some((key) => WATCHED_KEYS.has(key))) return;
+    if (!changed.some((key) => WATCHED_KEYS.has(key) || key.startsWith("site_evidence:"))) return;
     scheduleRefresh();
   });
 };

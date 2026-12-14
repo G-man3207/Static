@@ -8,8 +8,10 @@
 // that exercise per-site mode opt in explicitly.
 const { expect, test } = require("./helpers/extension-fixture");
 const {
+  allSiteEvidence,
   callMessageHandler,
   clearStorage,
+  evidenceRecords,
   getDetails,
   registeredScripts,
   resetStorage,
@@ -131,8 +133,6 @@ const storageFor = (extension, keys) =>
 
 const decisionsFor = async (extension) =>
   (await storageFor(extension, "site_decisions")).site_decisions || {};
-const evidenceStore = async (extension) =>
-  (await storageFor(extension, "site_evidence")).site_evidence || {};
 
 const sendProbes = (page, urls) =>
   page.evaluate((targets) => Promise.all(targets.map((url) => fetch(url).catch(() => null))), urls);
@@ -955,14 +955,14 @@ test("evidence keeps at most 200 sites, evicting the least recently seen", async
   for (let index = 0; index < 210; index += 1) {
     stored[`old-${String(index).padStart(3, "0")}.example`] = rawEvidence(1000 + index);
   }
-  await setStorage(extension, { site_evidence: stored });
+  await setStorage(extension, evidenceRecords(stored));
 
   const sender = senderFor("http://fresh.example/blank.html", 77);
   await patchEvidence(extension, sender, {
     probes: [{ count: 1, url: probedUrl(), where: "fetch" }],
   });
 
-  const evidence = await evidenceStore(extension);
+  const evidence = await allSiteEvidence(extension.serviceWorker);
   const sites = Object.keys(evidence);
   expect(sites).toHaveLength(200);
   expect(evidence["fresh.example"]).toBeTruthy();
@@ -1069,7 +1069,7 @@ test("the probe log seeds site evidence when switching to per_site mode", async 
   extension,
   server,
 }) => {
-  // spec: migration — always-mode probe history seeds site_evidence so a fresh
+  // spec: migration — always-mode probe history seeds site evidence so a fresh
   // per_site install does not start blind, and a second switch does not double-count.
   await resetStorage(extension);
   const page = await openPage(extension, server.url("/blank.html"));
@@ -1216,7 +1216,7 @@ test("a fresh compatibility warning forces skip, marks history and shows !", asy
       vectors: { fetch: 3000, img: 1500, xhr: 1000, script: 500 },
     },
   });
-  await setStorage(extension, { site_evidence: { [SITE]: strongEvidence } });
+  await setStorage(extension, { [`site_evidence:${SITE}`]: strongEvidence });
 
   const page = await openPage(extension, server.url("/blank.html"));
   const { tabId } = await detailsOf(extension, page);
@@ -1336,7 +1336,7 @@ test("clearing the log drops evidence but keeps decisions and the mode", async (
     diagnostic_log: { "http://x.test": { events: [] } },
     probe_log: { "http://x.test": { idCounts: { [PROBED_ID]: 2 } } },
     replay_log: { "http://x.test": { total: 1 } },
-    site_evidence: { [SITE]: rawEvidence(Date.now()) },
+    [`site_evidence:${SITE}`]: rawEvidence(Date.now()),
     tab_seen: { 7: { at: Date.now(), ids: [], total: 3 } },
     user_secret: "deadbeef",
   });
@@ -1363,6 +1363,7 @@ test("clearing the log drops evidence but keeps decisions and the mode", async (
   expect(stored.cumulative).toBeUndefined();
   expect(stored.user_secret).toBeUndefined();
   expect(stored.site_evidence).toBeUndefined();
+  expect(await allSiteEvidence(extension.serviceWorker)).toEqual({});
   expect(stored.tab_seen).toBeUndefined();
   expect(stored.site_decisions[SITE].state).toBe("on");
   expect((await storageFor(extension, "protection_mode")).protection_mode).toBe("per_site");
@@ -1404,7 +1405,7 @@ test("sites overview returns sorted, counted lists and caps without page content
     onboarding_dismissed: false,
     protection_mode: "per_site",
     site_decisions: decisions,
-    site_evidence: evidence,
+    ...evidenceRecords(evidence),
   });
 
   const overview = await overviewFor(extension);

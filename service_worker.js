@@ -74,7 +74,8 @@ const safeLog = (err, label) => {
 // behavior and keeps using origin-keyed pause entries.
 const PROTECTION_MODE_KEY = "protection_mode";
 const SITE_DECISIONS_KEY = "site_decisions";
-const SITE_EVIDENCE_KEY = "site_evidence";
+const LEGACY_EVIDENCE_KEY = "site_evidence";
+const EVIDENCE_PREFIX = "site_evidence:";
 const RULESET_PREFS_KEY = "ruleset_prefs";
 const TAB_SEEN_KEY = "tab_seen";
 const ONBOARDING_DISMISSED_KEY = "onboarding_dismissed";
@@ -194,11 +195,68 @@ const trimSiteDecisions = (siteDecisions) => {
   return next;
 };
 
-const trimEvidenceSites = (siteEvidence) => {
-  const entries = Object.entries(siteEvidence || {});
-  if (entries.length <= MAX_EVIDENCE_SITES) return siteEvidence || {};
-  entries.sort((a, b) => ((b[1] && b[1].lastSeen) || 0) - ((a[1] && a[1].lastSeen) || 0));
-  return Object.fromEntries(entries.slice(0, MAX_EVIDENCE_SITES));
+// Keep only the eviction timestamps in memory. Individual records stay in
+// storage.local; only startup, the sites overview and export need all of them.
+const evidenceLastSeen = new Map();
+const evidenceStorageKey = (site) => `${EVIDENCE_PREFIX}${site}`;
+const evidenceDefaults = () =>
+  Object.fromEntries(
+    Array.from(evidenceLastSeen.keys(), (site) => [evidenceStorageKey(site), null])
+  );
+const evidenceRecords = (evidence) =>
+  Object.fromEntries(
+    Object.entries(evidence).map(([site, entry]) => [evidenceStorageKey(site), entry])
+  );
+const evidenceFrom = (stored) =>
+  Object.fromEntries(
+    Object.entries(stored)
+      .filter(([key]) => key.startsWith(EVIDENCE_PREFIX))
+      .map(([key, entry]) => [key.slice(EVIDENCE_PREFIX.length), entry])
+  );
+
+const indexEvidence = (site, entry) => {
+  if (entry === undefined) evidenceLastSeen.delete(site);
+  else evidenceLastSeen.set(site, entry?.lastSeen || 0);
+};
+
+const removeEvidence = async (sites, otherKeys = []) => {
+  await chrome.storage.local.remove([...sites.map(evidenceStorageKey), ...otherKeys]);
+  for (const site of sites) evidenceLastSeen.delete(site);
+};
+
+const trimEvidenceSites = async () => {
+  if (evidenceLastSeen.size <= MAX_EVIDENCE_SITES) return;
+  const expired = [...evidenceLastSeen]
+    .sort((a, b) => b[1] - a[1])
+    .slice(MAX_EVIDENCE_SITES)
+    .map(([site]) => site);
+  await removeEvidence(expired);
+};
+
+// Run inside the write queue before the first scout batch. Chrome before 130
+// has no getKeys(), so filter a single snapshot there instead. A restart also
+// finishes an eviction interrupted between the set and remove calls.
+const loadEvidence = async () => {
+  const local = chrome.storage.local;
+  const keys = local.getKeys ? await local.getKeys() : null;
+  const stored = await local.get(
+    keys && keys.filter((key) => key === LEGACY_EVIDENCE_KEY || key.startsWith(EVIDENCE_PREFIX))
+  );
+  const evidence = evidenceFrom(stored);
+  const legacy = stored[LEGACY_EVIDENCE_KEY];
+  if (legacy) {
+    // Replace the old map in the same write so migration never needs room
+    // for a second copy of the user's history. Prefer any newer records.
+    const missing = Object.fromEntries(
+      Object.entries(legacy).filter(([site]) => !Object.hasOwn(evidence, site))
+    );
+    if (Object.keys(missing).length) {
+      await chrome.storage.local.set({ [LEGACY_EVIDENCE_KEY]: {}, ...evidenceRecords(missing) });
+    }
+    await local.remove(LEGACY_EVIDENCE_KEY);
+    return { ...missing, ...evidence };
+  }
+  return evidence;
 };
 
 // Per-tab scout counters live in memory for the badge and are mirrored into
@@ -252,21 +310,29 @@ const seenIdsForTab = async (tabId, n) => {
 // popup would have nothing to say about sites the user has visited for months.
 // The probe log already holds the same local, capped id/count shape; fold it
 // into site evidence once per site, leaving any live scout evidence untouched.
-const seedEvidenceFromProbeLog = async () => {
+const initializeEvidence = async () => {
+  const evidence = await loadEvidence();
+  evidenceLastSeen.clear();
+  for (const [site, entry] of Object.entries(evidence)) indexEvidence(site, entry);
   const mode = await readProtectionMode();
-  if (mode !== "per_site") return 0;
-  const stored = await chrome.storage.local.get({
-    probe_log: {},
-    [SITE_EVIDENCE_KEY]: {},
-  });
-  const probeLog = stored.probe_log || {};
-  const evidence = stored.site_evidence || {};
-  let seeded = 0;
+  if (mode === "per_site") {
+    const { probe_log = {} } = await chrome.storage.local.get({ probe_log: {} });
+    const seeded = probeLogSeeds(probe_log || {}, evidence);
+    if (Object.keys(seeded).length) {
+      await chrome.storage.local.set({ ...evidenceRecords(seeded) });
+      for (const [site, entry] of Object.entries(seeded)) indexEvidence(site, entry);
+    }
+  }
+  await trimEvidenceSites();
+};
+
+const probeLogSeeds = (probeLog, evidence) => {
+  const seeded = Object.create(null);
   for (const [origin, entry] of Object.entries(probeLog)) {
     if (!entry || !entry.idCounts) continue;
     const siteKey = siteKeyForOrigin(origin);
     if (!siteKey) continue;
-    const existing = SITE_SIGNALS.sanitizeEvidence(evidence[siteKey]);
+    const existing = SITE_SIGNALS.sanitizeEvidence(seeded[siteKey] || evidence[siteKey]);
     if (existing && existing.probes.total > 0) continue;
     const ids = {};
     let total = 0;
@@ -282,15 +348,11 @@ const seedEvidenceFromProbeLog = async () => {
       typeof entry.lastUpdated === "number" && entry.lastUpdated > 0
         ? entry.lastUpdated
         : Date.now();
-    evidence[siteKey] = SITE_SIGNALS.mergeEvidence(
+    seeded[siteKey] = SITE_SIGNALS.mergeEvidence(
       existing,
       { page: true, probes: { ids, pathKinds: {}, total, vectors: {} } },
       lastSeen
     );
-    seeded += 1;
-  }
-  if (seeded > 0) {
-    await chrome.storage.local.set({ [SITE_EVIDENCE_KEY]: trimEvidenceSites(evidence) });
   }
   return seeded;
 };
@@ -1253,7 +1315,6 @@ const clearTabStateAndBadges = async () => {
         return chrome.action.setBadgeText({ tabId: tab.id, text: "" }).catch(() => {});
       })
     );
-    await chrome.storage.local.remove(TAB_SEEN_KEY);
   } catch (err) {
     safeLog(err, "clear tab state");
   }
@@ -1958,7 +2019,7 @@ const siteRecommendationFor = (siteKey, stored) => {
     seenSinceDecision: 0,
   };
   if (!siteKey) return empty;
-  const raw = (stored.site_evidence || {})[siteKey];
+  const raw = stored[evidenceStorageKey(siteKey)];
   const decision = siteDecisionState(siteKey, stored.site_decisions);
   const compat = compatHistoryForSites(stored.compat_log).get(siteKey) || null;
   const pausedBefore = pausedSiteKeys(stored.disabled_origins).has(siteKey);
@@ -2003,7 +2064,7 @@ const sitesSummaryFor = (stored) => {
     if (entry.state === "on") summary.on += 1;
     if (entry.state === "off") summary.off += 1;
   }
-  for (const siteKey of Object.keys(stored.site_evidence || {})) {
+  for (const siteKey of evidenceLastSeen.keys()) {
     if (siteDecisionState(siteKey, decisions) === "undecided" && !pausedKeys.has(siteKey)) {
       summary.seen += 1;
     }
@@ -2016,8 +2077,7 @@ const onboardingVisibleFor = (stored) =>
   !stored.onboarding_dismissed &&
   Object.keys(stored.site_decisions || {}).length === 0;
 
-const detailsResponseFor = async (tabId, stored) => {
-  const origin = await resolveTabOrigin(tabId);
+const detailsResponseFor = async (tabId, stored, origin) => {
   const originProbeEntry = storedEntryForOrigin(origin, stored.probe_log);
   const adaptiveEntry = storedEntryForOrigin(origin, stored.adaptive_log);
   const compatEntry = storedEntryForOrigin(origin, stored.compat_log);
@@ -2103,6 +2163,9 @@ const detailsResponseFor = async (tabId, stored) => {
 const handleGetDetails = (msg, _sender, sendResponse) => {
   if (typeof msg.tabId !== "number") return false;
   (async () => {
+    await writeChain;
+    const origin = await resolveTabOrigin(msg.tabId);
+    const siteKey = siteKeyForOrigin(origin);
     const stored = await chrome.storage.local.get({
       cumulative: 0,
       diagnostic_log: {},
@@ -2118,13 +2181,13 @@ const handleGetDetails = (msg, _sender, sendResponse) => {
       research_logging: false,
       protection_mode: DEFAULT_PROTECTION_MODE,
       site_decisions: {},
-      site_evidence: {},
+      ...(siteKey ? { [evidenceStorageKey(siteKey)]: null } : {}),
       ruleset_prefs: null,
       ruleset_prefs_captured: false,
       onboarding_dismissed: false,
       tab_seen: {},
     });
-    sendResponse(await detailsResponseFor(msg.tabId, stored));
+    sendResponse(await detailsResponseFor(msg.tabId, stored, origin));
   })();
   return true;
 };
@@ -2248,9 +2311,10 @@ const handleSetFingerprint = (msg, _sender, sendResponse) => {
 
 // ─── Site decisions (per-site mode) ───────────────────────────────────────
 const commitSiteDecision = async (siteKey, state, source) => {
+  await writeChain;
   const stored = await chrome.storage.local.get({
     [SITE_DECISIONS_KEY]: {},
-    [SITE_EVIDENCE_KEY]: {},
+    [evidenceStorageKey(siteKey)]: null,
   });
   const decisions = { ...(stored.site_decisions || {}) };
   if (state === "clear") {
@@ -2258,7 +2322,7 @@ const commitSiteDecision = async (siteKey, state, source) => {
   } else {
     const entry = { at: Date.now(), source: source || "popup", state };
     if (state === "off") {
-      const summary = SITE_SIGNALS.evidenceSummaryFor((stored.site_evidence || {})[siteKey]);
+      const summary = SITE_SIGNALS.evidenceSummaryFor(stored[evidenceStorageKey(siteKey)]);
       entry.probesAt = summary ? summary.probeTotal : 0;
     }
     decisions[siteKey] = entry;
@@ -2315,7 +2379,7 @@ const handleSetProtectionMode = (msg, _sender, sendResponse) => {
     if (before !== msg.mode) {
       await chrome.storage.local.set({ [PROTECTION_MODE_KEY]: msg.mode });
     }
-    if (msg.mode === "per_site") await seedEvidenceFromProbeLog();
+    if (msg.mode === "per_site") await serialize(initializeEvidence);
     await refreshProtectionRuntime(`mode:${msg.mode}`);
     await notifyProtectionChange();
     sendResponse({ mode: await readProtectionMode(), ok: true, unchanged: before === msg.mode });
@@ -2350,10 +2414,11 @@ const handleSetRulesetEnabled = (msg, _sender, sendResponse) => {
 
 const handleGetSitesOverview = (_msg, _sender, sendResponse) => {
   (async () => {
+    await writeChain;
     const stored = await chrome.storage.local.get({
       [PROTECTION_MODE_KEY]: DEFAULT_PROTECTION_MODE,
       [SITE_DECISIONS_KEY]: {},
-      [SITE_EVIDENCE_KEY]: {},
+      ...evidenceDefaults(),
       [ONBOARDING_DISMISSED_KEY]: false,
       [RULESET_PREFS_KEY]: null,
       compat_log: {},
@@ -2365,7 +2430,7 @@ const handleGetSitesOverview = (_msg, _sender, sendResponse) => {
     const prefs = sanitizeRulesetPrefs(stored.ruleset_prefs);
     const pausedKeys = pausedSiteKeys(stored.disabled_origins);
     const decisions = stored.site_decisions || {};
-    const evidence = stored.site_evidence || {};
+
     const rowFor = (siteKey, verdictState) => {
       const data = siteRecommendationFor(siteKey, stored);
       return {
@@ -2394,7 +2459,7 @@ const handleGetSitesOverview = (_msg, _sender, sendResponse) => {
       .filter((siteKey) => siteDecisionState(siteKey, decisions) === "off")
       .map((siteKey) => rowFor(siteKey, "off"))
       .sort((a, b) => (b.at || 0) - (a.at || 0));
-    const seenRows = Object.keys(evidence)
+    const seenRows = Object.keys(evidenceFrom(stored))
       .filter(
         (siteKey) =>
           siteDecisionState(siteKey, decisions) === "undecided" && !pausedKeys.has(siteKey)
@@ -2430,30 +2495,26 @@ const handleGetSitesOverview = (_msg, _sender, sendResponse) => {
 const handleClearSiteDecisions = (msg, _sender, sendResponse) => {
   (async () => {
     if (msg.scope === "seen") {
-      const stored = await chrome.storage.local.get({
-        [SITE_EVIDENCE_KEY]: {},
-        [SITE_DECISIONS_KEY]: {},
-      });
-      const decisions = stored.site_decisions || {};
-      const evidence = stored.site_evidence || {};
-      let cleared = 0;
-      for (const siteKey of Object.keys(evidence)) {
-        if (siteDecisionState(siteKey, decisions) !== "undecided") continue;
-        delete evidence[siteKey];
-        cleared += 1;
-      }
-      await chrome.storage.local.set({
-        [SITE_EVIDENCE_KEY]: evidence,
-        [TAB_SEEN_KEY]: {},
+      const cleared = await serialize(async () => {
+        const { site_decisions = {} } = await chrome.storage.local.get({
+          [SITE_DECISIONS_KEY]: {},
+        });
+        const sites = [...evidenceLastSeen.keys()].filter(
+          (site) => siteDecisionState(site, site_decisions) === "undecided"
+        );
+        await removeEvidence(sites, [TAB_SEEN_KEY]);
+        return sites.length;
       });
       await refreshProtectionRuntime("clear-seen");
       sendResponse({ cleared, ok: true, scope: "seen" });
       return;
     }
-    await chrome.storage.local.set({
-      [SITE_DECISIONS_KEY]: {},
-      [TAB_SEEN_KEY]: {},
-    });
+    await serialize(() =>
+      chrome.storage.local.set({
+        [SITE_DECISIONS_KEY]: {},
+        [TAB_SEEN_KEY]: {},
+      })
+    );
     await refreshProtectionRuntime("clear-all");
     await notifyProtectionChange();
     sendResponse({ cleared: true, ok: true, scope: "all" });
@@ -2474,15 +2535,10 @@ const tabSeenSnapshotFor = (tabId) => {
   };
 };
 
-const persistTabSeen = async (tabId) => {
-  const snapshot = tabSeenSnapshotFor(tabId);
-  if (!snapshot) return;
-  const { [TAB_SEEN_KEY]: seen = {} } = await chrome.storage.local.get({ [TAB_SEEN_KEY]: {} });
+const updatedTabSeen = (seen, tabId, snapshot) => {
   seen[tabId] = snapshot;
   const entries = Object.entries(seen).sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
-  await chrome.storage.local.set({
-    [TAB_SEEN_KEY]: Object.fromEntries(entries.slice(0, MAX_TAB_SEEN)),
-  });
+  return Object.fromEntries(entries.slice(0, MAX_TAB_SEEN));
 };
 
 const forgetTabSeen = async (tabId) => {
@@ -2571,24 +2627,23 @@ const handleSiteEvidence = (msg, sender) => {
 
   serialize(async () => {
     try {
-      const stored = await chrome.storage.local.get({
-        [SITE_EVIDENCE_KEY]: {},
-        [TAB_SEEN_KEY]: {},
-      });
-      const log = stored.site_evidence || {};
-      const patch = {
-        compat: signalPatch.compat,
-        device: signalPatch.device,
-        page,
-        replay: signalPatch.replay,
-        uaReads: signalPatch.uaReads,
-        vendors: signalPatch.vendors,
-      };
+      const key = evidenceStorageKey(siteKey);
+      const snapshot = tabSeenSnapshotFor(tabId);
+      const stored = await chrome.storage.local.get(snapshot ? [key, TAB_SEEN_KEY] : key);
+      const patch = { ...signalPatch, page };
       if (probePatch) patch.probes = probePatch;
-      log[siteKey] = SITE_SIGNALS.mergeEvidence(log[siteKey], patch, Date.now());
-      const trimmed = trimEvidenceSites(log);
-      await persistTabSeen(tabId);
-      await chrome.storage.local.set({ [SITE_EVIDENCE_KEY]: trimmed });
+      const entry = SITE_SIGNALS.mergeEvidence(stored[key], patch, Date.now());
+      // Signal-only batches with no observed probes need no tab snapshot.
+      if (snapshot) {
+        await chrome.storage.local.set({
+          [key]: entry,
+          [TAB_SEEN_KEY]: updatedTabSeen(stored[TAB_SEEN_KEY] || {}, tabId, snapshot),
+        });
+      } else {
+        await chrome.storage.local.set({ [key]: entry });
+      }
+      indexEvidence(siteKey, entry);
+      await trimEvidenceSites();
     } catch (err) {
       safeLog(err, "site evidence merge");
     }
@@ -2675,6 +2730,7 @@ const handleSetDiagnostics = (msg, _sender, sendResponse) => {
 
 const handleExportLog = (_msg, _sender, sendResponse) => {
   (async () => {
+    await writeChain;
     const stored = await chrome.storage.local.get({
       probe_log: {},
       replay_log: {},
@@ -2686,7 +2742,7 @@ const handleExportLog = (_msg, _sender, sendResponse) => {
       cumulative: 0,
       protection_mode: DEFAULT_PROTECTION_MODE,
       site_decisions: {},
-      site_evidence: {},
+      ...evidenceDefaults(),
       ruleset_prefs: null,
     });
     const mode = protectionModeFor(stored);
@@ -2706,7 +2762,7 @@ const handleExportLog = (_msg, _sender, sendResponse) => {
       payload.protectionMode = "per_site";
       payload.rulesetPrefs = sanitizeRulesetPrefs(stored.ruleset_prefs);
       payload.siteDecisions = stored.site_decisions;
-      payload.siteEvidence = stored.site_evidence;
+      payload.siteEvidence = evidenceFrom(stored);
     }
     sendResponse(payload);
   })();
@@ -2718,19 +2774,22 @@ const handleClearLog = (_msg, _sender, sendResponse) => {
     cachedSecretPromise = null;
     await broadcastConfigUpdate({ resetProbeState: true });
     await serialize(() =>
-      chrome.storage.local.remove([
-        "probe_log",
-        "replay_log",
-        "adaptive_log",
-        "diagnostic_log",
-        "compat_log",
-        "cumulative",
-        "user_secret",
-        // The per-site evidence is the same local research data in another
-        // shape; "Clear log" means all of it. Decisions and mode stay.
-        SITE_EVIDENCE_KEY,
-        TAB_SEEN_KEY,
-      ])
+      removeEvidence(
+        [...evidenceLastSeen.keys()],
+        [
+          "probe_log",
+          "replay_log",
+          "adaptive_log",
+          "diagnostic_log",
+          "compat_log",
+          "cumulative",
+          "user_secret",
+          // The per-site evidence is the same local research data in another
+          // shape; "Clear log" means all of it. Decisions and mode stay.
+          LEGACY_EVIDENCE_KEY,
+          TAB_SEEN_KEY,
+        ]
+      )
     );
     await clearTabStateAndBadges();
     await broadcastConfigUpdate({ resetProbeState: true });
@@ -2771,13 +2830,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   perTabState.delete(tabId);
-  forgetTabSeen(tabId).catch(() => {});
+  serialize(() => forgetTabSeen(tabId));
 });
 
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (info.status === "loading") {
     perTabState.delete(tabId);
-    forgetTabSeen(tabId).catch(() => {});
+    serialize(() => forgetTabSeen(tabId));
   }
   if (info.status === "loading" || info.status === "complete") {
     updateBadgeForTab(tabId, tab && tab.url).catch(() => {});
@@ -2798,6 +2857,10 @@ const refreshAllBadges = () =>
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   const keys = Object.keys(changes);
+  for (const key of keys) {
+    if (!key.startsWith(EVIDENCE_PREFIX)) continue;
+    indexEvidence(key.slice(EVIDENCE_PREFIX.length), changes[key].newValue);
+  }
   // Mode, decisions, ruleset intent and pause entries all change what is
   // registered, blocked at the network layer and badged. One reconciler owns
   // the ordering; content-script-only settings just resync.
@@ -2826,7 +2889,7 @@ const startWorker = () => {
   const headers = syncHeaderRulesForMode({ restore: true });
   startupPromise = Promise.all([
     refreshProtectionRuntime("startup", headers),
-    seedEvidenceFromProbeLog().catch((err) => safeLog(err, "probe-log evidence seeding")),
+    serialize(() => initializeEvidence().catch((err) => safeLog(err, "initialize site evidence"))),
   ]).then(() => {
     performance.measure("Static: worker startup", { start });
   });

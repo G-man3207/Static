@@ -1,4 +1,5 @@
 /* global messageHandlers */
+const { allSiteEvidence } = require("./helpers/extension");
 const { expect, test } = require("./helpers/extension-fixture");
 
 // Extension IDs are 32 chars in the a-p range; the popup test uses three so
@@ -96,11 +97,8 @@ const siteDecisionFor = (extension, site) =>
     site
   );
 
-const readSiteEvidence = (extension) =>
-  extension.serviceWorker.evaluate(async () => {
-    const { site_evidence = {} } = await chrome.storage.local.get({ site_evidence: {} });
-    return Object.entries(site_evidence);
-  });
+const readSiteEvidence = async (extension) =>
+  Object.entries(await allSiteEvidence(extension.serviceWorker));
 
 const waitForEvidence = async (extension, minimum) => {
   await expect

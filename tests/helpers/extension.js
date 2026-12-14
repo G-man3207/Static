@@ -129,12 +129,26 @@ const setSiteDecision = (extension, site, state) =>
     { decisionState: state, siteKey: site }
   );
 
+const evidenceRecords = (evidence) =>
+  Object.fromEntries(
+    Object.entries(evidence).map(([site, entry]) => [`site_evidence:${site}`, entry])
+  );
+
 const siteEvidence = (extension, site) =>
   extension.serviceWorker.evaluate(
-    async (siteKey) =>
-      (await chrome.storage.local.get({ site_evidence: {} })).site_evidence[siteKey] || null,
-    site
+    async (key) => (await chrome.storage.local.get(key))[key] || null,
+    `site_evidence:${site}`
   );
+
+const allSiteEvidence = (context) =>
+  context.evaluate(async () => {
+    const prefix = "site_evidence:";
+    return Object.fromEntries(
+      Object.entries(await chrome.storage.local.get(null))
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([key, entry]) => [key.slice(prefix.length), entry])
+    );
+  });
 
 // Fresh profile state for one test; mode falls back to the extension default.
 const clearStorage = (extension) =>
@@ -280,9 +294,11 @@ async function launchExtension({ args = [], extensionDir = extensionPath } = {})
 }
 
 module.exports = {
+  allSiteEvidence,
   callMessageHandler,
   clearStorage,
   enableFingerprintMask,
+  evidenceRecords,
   extensionPath,
   getDetails,
   launchExtension,
