@@ -773,6 +773,7 @@ base("build-firefox.js packages the new background scripts in order", () => {
     "signals.js",
     "site_signals.js",
     "site_dnr.js",
+    "ua_profile.js",
     "service_worker_utils.js",
     "service_worker.js",
   ]);

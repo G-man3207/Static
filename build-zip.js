@@ -46,6 +46,7 @@ const PACKAGE_FILES = [
   "site_signals.js",
   "sites.html",
   "sites.js",
+  "ua_profile.js",
   "CHANGELOG.md",
   "LICENSE",
   "PRIVACY.md",
@@ -87,3 +88,4 @@ if (require.main === module) {
 }
 
 module.exports = buildZip;
+module.exports.PACKAGE_FILES = PACKAGE_FILES;

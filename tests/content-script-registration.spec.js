@@ -20,6 +20,7 @@ test("default settings register only the core content scripts", async ({ extensi
   const main = await registeredMain(extension);
   expect(main.js.map((file) => file.replace(/^\//, ""))).toEqual([
     "block_utils.js",
+    "ua_profile.js",
     "block_ua.js",
     "block.js",
     "block_vectors.js",

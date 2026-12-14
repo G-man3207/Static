@@ -89,6 +89,7 @@ buildZip(zipName, (stage) => {
     "signals.js",
     "site_signals.js",
     "site_dnr.js",
+    "ua_profile.js",
     "service_worker_utils.js",
     "service_worker.js",
   ];

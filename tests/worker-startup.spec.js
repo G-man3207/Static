@@ -6,6 +6,7 @@ const { webcrypto } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { fullVersionList } = require("./helpers/ua-profile");
 
 const read = (file) => fs.readFileSync(path.resolve(__dirname, "..", file), "utf8");
 const event = () => ({
@@ -121,17 +122,34 @@ test("an idle wake with saved preferences only writes one batch for all sites", 
   expect(Object.keys(state.header_rules)).toEqual(Object.keys(site_decisions));
 });
 
-test("browser startup keeps live origin headers, drops orphans and restores pause rules", async () => {
+test("browser startup keeps current origin headers, drops stale rules and restores pauses", async () => {
   const origin = "https://kept.test";
   const entry = { requestRuleId: 10000, initiatorRuleId: 10001 };
+  const stale = "https://old-profile.test";
   const state = {
     disabled_origins: { "https://paused.test": true },
-    header_rules: { [origin]: entry },
+    header_rules: { [origin]: entry, [stale]: { requestRuleId: 10003, initiatorRuleId: 10004 } },
     header_rules_mode: "always",
     protection_mode: "always",
     ruleset_prefs: prefs,
   };
-  const worker = bootWorker(state, [{ id: 10000 }, { id: 10001 }, { id: 10002 }]);
+  const versions = fullVersionList
+    .map(({ brand, version }) => `"${brand}";v="${version}"`)
+    .join(", ");
+  const liveRule = (id, value) => ({
+    id,
+    action: {
+      type: "modifyHeaders",
+      requestHeaders: [{ header: "Sec-CH-UA-Full-Version-List", operation: "set", value }],
+    },
+  });
+  const worker = bootWorker(state, [
+    liveRule(10000, versions),
+    liveRule(10001, versions),
+    liveRule(10002, versions),
+    liveRule(10003, '"Chromium";v="100.0.0.0"'),
+    liveRule(10004, '"Chromium";v="100.0.0.0"'),
+  ]);
   worker.runtime.onStartup.fire();
   await worker.settle();
   expect(worker.calls.badges).toBe(1);
@@ -139,6 +157,9 @@ test("browser startup keeps live origin headers, drops orphans and restores paus
   expect(worker.rules.has(10000)).toBe(true);
   expect(worker.rules.has(10001)).toBe(true);
   expect(worker.rules.has(10002)).toBe(false);
+  expect(state.header_rules[stale]).toBeUndefined();
+  expect(worker.rules.has(10003)).toBe(false);
+  expect(worker.rules.has(10004)).toBe(false);
   expect(worker.rules.get(9999).condition.excludedRequestDomains).toEqual(["paused.test"]);
   expect([...worker.rules.values()].filter((rule) => rule.priority === 1000)).toHaveLength(2);
 });

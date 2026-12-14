@@ -1,26 +1,17 @@
 // Static — Network-layer header spoofing tests.
 //
-// Verifies that when Device signal poisoning (fingerprint mode = "mask") is
-// active, Static installs DNR dynamic rules that modify User-Agent HTTP header
-// and strip Sec-CH-UA-* headers to match the same spoofed OS persona already
-// applied to JavaScript signals.
-//
-// Note: DNR modifyHeaders rules cannot be end-to-end verified in headless test
-// environments (Chrome 147 + --load-extension does not properly grant the
-// declarativeNetRequestWithHostAccess permission). Testing focuses on:
-//   1. DNR rules are created with correct structure (unit)
-//   2. DNR rules are cleaned up on mode=off (unit)
-//   3. One rule per origin, however many frames ask, and pausing removes it (unit)
-//   4. UA string format matches between JS and network layers (code review)
-//   5. iphey.com data sections respond correctly to masking state
-//
-// In production, when the extension is installed from the Web Store, the
-// permission is properly granted and modifyHeaders rules ARE applied.
+// Protected sites get User-Agent and Client Hints rules even when device
+// signal poisoning is off. Check the installed rules and their lifecycle
+// here. ua-spoof.spec.js compares them with navigator and the popup preview
+// after a simulated profile change.
 
 const { expect, test } = require("@playwright/test");
 const http = require("http");
 const { launchExtension } = require("./helpers/extension");
 const { isOnline } = require("./helpers/real-browser");
+const { uaFullVersion } = require("./helpers/ua-profile");
+
+const chromeToken = `Chrome/${uaFullVersion}`;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────
 
@@ -136,10 +127,10 @@ test.describe("Network-layer header spoofing", () => {
     expect(global).toBeTruthy();
     const ua = global.action.requestHeaders.find((header) => header.header === "User-Agent");
     expect(ua.operation).toBe("set");
-    expect(ua.value).toContain("Chrome/152.0.0.0");
+    expect(ua.value).toContain(chromeToken);
     const secCh = global.action.requestHeaders.find((header) => header.header === "Sec-CH-UA");
     expect(secCh.operation).toBe("set");
-    expect(secCh.value).toContain('"Chromium";v="152"');
+    expect(secCh.value).toContain(`"Chromium";v="${uaFullVersion.split(".")[0]}"`);
   });
 
   test("DNR header rule sets User-Agent and Sec-CH-UA", async () => {
@@ -158,7 +149,7 @@ test.describe("Network-layer header spoofing", () => {
           (header) =>
             header.header === "User-Agent" &&
             header.operation === "set" &&
-            header.value.includes("Chrome/152.0.0.0")
+            header.value.includes(chromeToken)
         )
       )
     ).toBe(true);
@@ -209,7 +200,7 @@ test.describe("Network-layer header spoofing", () => {
     expect(global).toBeTruthy();
     expect(
       global.action.requestHeaders.find((header) => header.header === "User-Agent").value
-    ).toContain("Chrome/152.0.0.0");
+    ).toContain(chromeToken);
     expect(
       rules.some(
         (rule) =>
@@ -244,8 +235,8 @@ test.describe("Network-layer header spoofing", () => {
       await page.goto(`http://localhost:${port}/paused`);
       const other = seen.find((entry) => entry.host.startsWith("127.0.0.1"));
       const paused = seen.find((entry) => entry.host.startsWith("localhost"));
-      expect(other && other.ua).toContain("Chrome/152.0.0.0");
-      expect(paused && paused.ua).not.toContain("Chrome/152.0.0.0");
+      expect(other && other.ua).toContain(chromeToken);
+      expect(paused && paused.ua).not.toContain(chromeToken);
     } finally {
       server.closeAllConnections();
       await new Promise((resolve) => {

@@ -342,6 +342,7 @@ const countMap = (count, prefix = "k") =>
 
 const expectedMainWorldScripts = [
   "block_utils.js",
+  "ua_profile.js",
   "block_ua.js",
   "block_adaptive.js",
   "block.js",
@@ -439,6 +440,7 @@ test("manifest references existing files and leaves content scripts to the servi
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const coreMainWorldScripts = [
   "block_utils.js",
+  "ua_profile.js",
   "block_ua.js",
   "block.js",
   "block_vectors.js",
@@ -710,6 +712,7 @@ test("Firefox build strips unsupported DNR types and adds event-page scripts", (
       "signals.js",
       "site_signals.js",
       "site_dnr.js",
+      "ua_profile.js",
       "service_worker_utils.js",
       "service_worker.js",
     ]);
@@ -3466,6 +3469,7 @@ test("service worker imports the shared modules in contract order", () => {
     "signals.js",
     "site_signals.js",
     "site_dnr.js",
+    "ua_profile.js",
     "service_worker_utils.js",
   ]);
 });
@@ -3480,6 +3484,7 @@ test("Firefox build lists the new background scripts in the same order", () => {
     "signals.js",
     "site_signals.js",
     "site_dnr.js",
+    "ua_profile.js",
     "service_worker_utils.js",
     "service_worker.js",
   ]);

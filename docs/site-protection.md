@@ -929,8 +929,11 @@ Header rewriting (`User-Agent` / `Sec-CH-UA*`) follows the same mode split:
 - `always`: one global dynamic rule (`GLOBAL_UA_RULE_ID` = 9999, priority 40),
   excluded on paused host domains, plus lazily added per-origin request/initiator
   rules (priority 100) for the origins the details/persona path sees. That is the
-  2.7 behavior. Paused bare hosts (IP/`localhost`) additionally get high-priority
-  `allow`/`allowAllRequests` outrank rules so the global rule cannot touch them.
+  2.7 behavior. On startup, the worker drops origin rules whose full Client Hints
+  brand/version list no longer matches `ua_profile.js`. The new global rule then
+  applies until the site gets fresh origin rules. Paused bare hosts (IP/`localhost`)
+  additionally get high-priority `allow`/`allowAllRequests` outrank rules so the
+  global rule cannot touch them.
 - `per_site`: no global rule. Every refresh calls `buildSiteHeaderRules()` over the
   decided-on sites: for each site, a request rule (`requestDomains: [site]`, or an
   anchored `regexFilter` for bare hosts) plus an initiator rule

@@ -673,10 +673,7 @@ const collectLocalBrowserProfile = async () => {
   };
 };
 
-const syntheticUserAgentFor = (personaData) => {
-  const uaOs = String((personaData && personaData.uaOs) || "Windows NT 10.0; Win64; x64");
-  return `Mozilla/5.0 (${uaOs}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36`;
-};
+const { userAgentFor } = globalThis.__static_ua_profile__;
 
 const profileFromPersona = (personaData) => {
   const languages = Array.isArray(personaData.languages) ? personaData.languages : [];
@@ -695,7 +692,7 @@ const profileFromPersona = (personaData) => {
     storageQuota: personaData.storageQuota,
     timeZone: personaData.timeZone,
     uaDataPlatform: personaData.uaDataPlatform,
-    userAgent: syntheticUserAgentFor(personaData),
+    userAgent: userAgentFor(personaData),
     webgl: {
       renderer: personaData.webglRenderer,
       vendor: personaData.webglVendor,
@@ -830,7 +827,7 @@ const renderExposedProfile = async (resp) => {
           ...(await collectLocalBrowserProfile()),
           ...(uaScrubbed
             ? {
-                userAgent: syntheticUserAgentFor(resp.fingerprintPersona),
+                userAgent: userAgentFor(resp.fingerprintPersona),
                 platform: resp.fingerprintPersona.platform,
                 uaDataPlatform: resp.fingerprintPersona.uaDataPlatform,
               }

@@ -46,9 +46,11 @@ const MASKING_SCRIPTS = [
   "block_style_vectors.js",
   "block_ua.js",
   "block_vectors.js",
+  "ua_profile.js",
 ];
 const CORE_MAIN_SCRIPTS = [
   "block_utils.js",
+  "ua_profile.js",
   "block_ua.js",
   "block.js",
   "block_vectors.js",
@@ -1562,6 +1564,7 @@ test("feature scripts stay gated by their own settings in always mode", async ({
   });
   expect((await siteScripts(extension)).main.js).toEqual([
     "block_utils.js",
+    "ua_profile.js",
     "block_ua.js",
     "block_adaptive.js",
     "block.js",
