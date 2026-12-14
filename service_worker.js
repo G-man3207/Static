@@ -80,13 +80,7 @@ const DEFAULT_PROTECTION_MODE = "per_site";
 const MAX_TAB_SEEN = 30;
 const MAX_SEEN_IDS = 40;
 const MAX_TAB_SEEN_IDS = 10;
-const RUNTIME_SETTING_KEYS = new Set([
-  "protection_mode",
-  SITE_DECISIONS_KEY,
-  RULESET_PREFS_KEY,
-  "ruleset_prefs_captured",
-  "disabled_origins",
-]);
+const RUNTIME_SETTING_KEYS = new Set(["protection_mode", SITE_DECISIONS_KEY, "disabled_origins"]);
 
 const modeOf = (value) => (value === "always" ? "always" : DEFAULT_PROTECTION_MODE);
 
@@ -144,6 +138,16 @@ const sanitizeRulesetPrefs = (prefs) => {
   return out;
 };
 
+// Capturing the browser's original preferences writes them back to storage.
+// That write is already covered by the caller's reconcile, unlike a user edit.
+let pendingPrefsCapture = null;
+const rulesetPrefsChanged = (change) => {
+  if (!change) return false;
+  const captured = pendingPrefsCapture;
+  pendingPrefsCapture = null;
+  return !captured || Object.keys(captured).some((key) => change.newValue?.[key] !== captured[key]);
+};
+
 const readRulesetPrefs = async () => {
   const stored = await chrome.storage.local.get({
     ruleset_prefs: null,
@@ -161,12 +165,14 @@ const readRulesetPrefs = async () => {
     safeLog(err, "ruleset prefs capture");
   }
   const resolved = sanitizeRulesetPrefs(prefs);
+  pendingPrefsCapture = resolved;
   try {
     await chrome.storage.local.set({
       [RULESET_PREFS_KEY]: resolved,
       ruleset_prefs_captured: true,
     });
   } catch (err) {
+    pendingPrefsCapture = null;
     safeLog(err, "ruleset prefs persist");
   }
   return resolved;
@@ -294,7 +300,7 @@ const seedEvidenceFromProbeLog = async () => {
 // clicks cannot leave static rulesets half-enabled.
 let protectionRuntimeChain = Promise.resolve();
 
-const refreshProtectionRuntime = (reason) => {
+const refreshProtectionRuntime = (reason, startupHeaders) => {
   protectionRuntimeChain = protectionRuntimeChain
     .then(async () => {
       const settings = await chrome.storage.local.get({
@@ -320,7 +326,7 @@ const refreshProtectionRuntime = (reason) => {
         }
       }
       // 3. UA/Client-Hints: one global rule or one origin rule set per site.
-      if (typeof syncHeaderRulesForMode === "function") await syncHeaderRulesForMode();
+      await (startupHeaders ?? syncHeaderRulesForMode());
       // 4. Registration set and badge text.
       await syncContentScripts();
       await refreshAllBadges();
@@ -833,13 +839,12 @@ const applyHeaderRulesForMode = async (mode) => {
     await chrome.storage.local.set({ header_rules_mode: mode });
     return;
   }
-  const stored = await chrome.storage.local.get({
-    site_decisions: {},
-    header_rules_mode: null,
-  });
+  const stored = await chrome.storage.local.get({ site_decisions: {} });
   const sites = siteDecisionsOn(stored.site_decisions);
-  const personas = new Map();
-  for (const site of sites) personas.set(site, await fingerprintPersonaFor(site));
+  // The sites share one secret lookup, but their hashes are independent.
+  const personas = new Map(
+    await Promise.all(sites.map(async (site) => [site, await fingerprintPersonaFor(site)]))
+  );
   const built = buildSiteHeaderRules(sites, personas);
 
   // Remove every Dynamic-rule id that can belong to the header layer before
@@ -886,14 +891,18 @@ const applyHeaderRulesForMode = async (mode) => {
   await chrome.storage.local.set({ header_rules_mode: mode });
 };
 
-const syncHeaderRulesForMode = () =>
+const syncHeaderRulesForMode = ({ restore = false } = {}) =>
   queueHeaderRuleChange(async () => {
-    const mode = await readProtectionMode();
+    const stored = await chrome.storage.local.get({
+      protection_mode: DEFAULT_PROTECTION_MODE,
+      header_rules_mode: null,
+    });
+    const mode = protectionModeFor(stored);
     // Mode switches key the same persisted map differently, so rebuild from
     // scratch when the marker and the current mode disagree. Both branches of
     // applyHeaderRulesForMode write the marker back afterwards.
-    const stored = await chrome.storage.local.get({ header_rules_mode: null });
     if (stored.header_rules_mode !== mode) await resetHeaderRules();
+    else if (restore) await cleanupStaleHeaderRules();
     await applyHeaderRulesForMode(mode);
   });
 
@@ -2804,12 +2813,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
   // registered, blocked at the network layer and badged. One reconciler owns
   // the ordering; content-script-only settings just resync.
   if (
-    keys.some(
-      (key) =>
-        RUNTIME_SETTING_KEYS.has(key) ||
-        key === RULESET_PREFS_KEY ||
-        key === "ruleset_prefs_captured"
-    )
+    rulesetPrefsChanged(changes[RULESET_PREFS_KEY]) ||
+    keys.some((key) => RUNTIME_SETTING_KEYS.has(key))
   ) {
     refreshProtectionRuntime("storage");
     return;
@@ -2820,27 +2825,28 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-chrome.runtime.onInstalled.addListener(() => {
-  refreshProtectionRuntime("installed");
-});
-chrome.runtime.onStartup.addListener(() => {
-  refreshProtectionRuntime("startup");
-});
+// A browser startup or install can itself wake the worker. Keep the listeners
+// registered for those wakeups, but share the top-level startup pass with them.
+let startupPromise;
+const startWorker = () => {
+  if (startupPromise) return startupPromise;
+  const start = performance.now();
+  // Reserve the first slot in the header queue before any frame can ask for
+  // its persona. The runtime can reconcile the disjoint vendor and pause rule
+  // ranges in parallel, then wait for this same batch before registering scripts.
+  const headers = syncHeaderRulesForMode({ restore: true });
+  startupPromise = Promise.all([
+    refreshProtectionRuntime("startup", headers),
+    seedEvidenceFromProbeLog().catch((err) => safeLog(err, "probe-log evidence seeding")),
+  ]).then(() => {
+    performance.measure("Static: worker startup", { start });
+  });
+  return startupPromise;
+};
 
-// Startup reconcile. The header-rule map is restored first because the mode
-// reconciler reuses it; then registrations, scoped network rules and badges.
-queueHeaderRuleChange(async () => {
-  const mode = await readProtectionMode();
-  const stored = await chrome.storage.local.get({ header_rules_mode: null });
-  if (stored.header_rules_mode !== mode) await resetHeaderRules();
-  await cleanupStaleHeaderRules();
-  await applyHeaderRulesForMode(mode);
-  await chrome.storage.local.set({ header_rules_mode: mode });
-})
-  .catch((err) => safeLog(err, "startup DNR reconcile"))
-  .then(() => seedEvidenceFromProbeLog())
-  .catch((err) => safeLog(err, "probe-log evidence seeding"))
-  .finally(() => refreshProtectionRuntime("startup"));
+chrome.runtime.onInstalled.addListener(startWorker);
+chrome.runtime.onStartup.addListener(startWorker);
+startWorker();
 
 // Mirror the persisted diagnostics flag into the in-memory gate so safeLog is
 // active immediately after a service-worker restart.

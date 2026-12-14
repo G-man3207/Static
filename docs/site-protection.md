@@ -906,6 +906,16 @@ Behavior:
   `static_set_site_decision`, `static_set_ruleset_enabled`, pause changes,
   `clear_site_decisions`, install, startup, and relevant storage changes all
   funnel through it.
+- A worker wake starts one reconcile, shared with the install and browser startup
+  events. The first header job reserves its queue slot before any frame can ask
+  for a persona. It restores or resets the persisted map and applies headers once
+  while the separate pause and vendor rule ranges reconcile. Registrations and
+  badges wait for both. Capturing the initial ruleset preferences does not
+  trigger a second pass.
+- To time a wake, inspect `performance.getEntriesByName("Static: worker startup")`
+  in the background worker console. The single User Timing entry measures the
+  startup reconcile and evidence seeding in milliseconds. It contains no site
+  data and disappears when the worker stops.
 
 Header rewriting (`User-Agent` / `Sec-CH-UA*`) follows the same mode split:
 
