@@ -29,6 +29,7 @@ if (typeof importScripts === "function") {
     "signals.js",
     "site_signals.js",
     "site_dnr.js",
+    "ua_profile.js",
     "service_worker_utils.js"
   );
 }
@@ -37,6 +38,7 @@ const SW_HELPERS = CFG.helpers;
 const H = SW_HELPERS;
 const SITE_SIGNALS = globalThis.__static_site_signals__;
 const SITE_DNR = globalThis.__static_site_dnr__;
+const { clientHintsFor, userAgentFor } = globalThis.__static_ua_profile__;
 const {
   CONTENT_SCRIPT_SETTINGS,
   MAX_EVIDENCE_SITES,
@@ -424,47 +426,26 @@ const ALL_RESOURCE_TYPES = [
   "other",
 ];
 
-const userAgentStringFor = (uaOs) =>
-  `Mozilla/5.0 (${uaOs || "Windows NT 10.0; Win64; x64"}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36`;
-
 const quoteHeader = (value) => `"${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 
+const brandHeader = (list) =>
+  list.map(({ brand, version }) => `${quoteHeader(brand)};v=${quoteHeader(version)}`).join(", ");
+
 const clientHintHeadersFor = (persona) => {
-  const platform = (persona && persona.uaDataPlatform) || "Windows";
-  const platformVersion = persona && persona.os === "windows" ? "10.0.0" : "15.0.0";
-  const uaOs = (persona && persona.uaOs) || "Windows NT 10.0; Win64; x64";
+  const hints = clientHintsFor(persona);
+  const set = (header, value) => ({ header, operation: "set", value });
   return [
-    { header: "User-Agent", operation: "set", value: userAgentStringFor(uaOs) },
-    {
-      header: "Sec-CH-UA",
-      operation: "set",
-      value: `"Chromium";v="152", "Google Chrome";v="152", "Not.A/Brand";v="24"`,
-    },
-    { header: "Sec-CH-UA-Mobile", operation: "set", value: "?0" },
-    { header: "Sec-CH-UA-Platform", operation: "set", value: quoteHeader(platform) },
-    { header: "Sec-CH-UA-Full-Version", operation: "set", value: quoteHeader("152.0.0.0") },
-    {
-      header: "Sec-CH-UA-Full-Version-List",
-      operation: "set",
-      value: `"Chromium";v="152.0.0.0", "Google Chrome";v="152.0.0.0", "Not.A/Brand";v="24.0.0.0"`,
-    },
-    {
-      header: "Sec-CH-UA-Platform-Version",
-      operation: "set",
-      value: quoteHeader(platformVersion),
-    },
-    {
-      header: "Sec-CH-UA-Arch",
-      operation: "set",
-      value: quoteHeader((persona && persona.architecture) || "x86"),
-    },
-    {
-      header: "Sec-CH-UA-Bitness",
-      operation: "set",
-      value: quoteHeader((persona && persona.bitness) || "64"),
-    },
-    { header: "Sec-CH-UA-Model", operation: "set", value: quoteHeader("") },
-    { header: "Sec-CH-UA-WoW64", operation: "set", value: "?0" },
+    set("User-Agent", userAgentFor(persona)),
+    set("Sec-CH-UA", brandHeader(hints.brands)),
+    set("Sec-CH-UA-Mobile", hints.mobile ? "?1" : "?0"),
+    set("Sec-CH-UA-Platform", quoteHeader(hints.platform)),
+    set("Sec-CH-UA-Full-Version", quoteHeader(hints.uaFullVersion)),
+    set("Sec-CH-UA-Full-Version-List", brandHeader(hints.fullVersionList)),
+    set("Sec-CH-UA-Platform-Version", quoteHeader(hints.platformVersion)),
+    set("Sec-CH-UA-Arch", quoteHeader(hints.architecture)),
+    set("Sec-CH-UA-Bitness", quoteHeader(hints.bitness)),
+    set("Sec-CH-UA-Model", quoteHeader(hints.model)),
+    set("Sec-CH-UA-WoW64", hints.wow64 ? "?1" : "?0"),
   ];
 };
 
@@ -572,7 +553,7 @@ const applyHeaderRule = async (key, persona, siteScoped) => {
     const patterns = H.sitePatternsFor(hostname);
     if (!patterns) return;
   }
-  const uaString = userAgentStringFor(persona.uaOs);
+  const uaString = userAgentFor(persona);
   if (hostname === GLOBAL_HEADER_KEY || key === GLOBAL_HEADER_KEY) return;
   const existing = originHeaderRules.get(key);
   const wantsInitiator = siteScoped || !isBareHost(hostname);
@@ -722,7 +703,7 @@ const installGlobalHeaderRule = async () => {
   const bare = hosts.filter(isBareHost);
   const normal = hosts.filter((hostname) => !isBareHost(hostname));
   const persona = await fingerprintPersonaFor(GLOBAL_UA_SEED);
-  const uaString = userAgentStringFor(persona.uaOs);
+  const uaString = userAgentFor(persona);
   const excludedKey = JSON.stringify({ bare, normal });
   if (
     previous &&
@@ -827,7 +808,7 @@ const buildSiteHeaderRules = (sites, personas) => {
       initiatorRuleId,
       lastUsed: Date.now(),
       requestRuleId,
-      uaString: userAgentStringFor(persona.uaOs),
+      uaString: userAgentFor(persona),
     };
   }
   return { entries, rules };
@@ -925,17 +906,25 @@ const cleanupStaleHeaderRules = async () => {
     const { [HEADER_RULES_STORAGE_KEY]: stored = {} } =
       await chrome.storage.local.get(HEADER_RULES_STORAGE_KEY);
     const liveRuleIds = new Set();
+    const orphanIds = new Set();
+    // Dynamic rules survive extension updates. An old origin rule would beat
+    // the new global profile on the first request, before the bridge runs.
+    const versions = brandHeader(clientHintsFor().fullVersionList);
     try {
       const existingRules = await chrome.declarativeNetRequest.getDynamicRules();
       for (const rule of existingRules) {
-        if (isHeaderRuleId(rule.id)) liveRuleIds.add(rule.id);
+        if (!isHeaderRuleId(rule.id)) continue;
+        orphanIds.add(rule.id);
+        const list = rule.action.requestHeaders?.find(
+          ({ header }) => header.toLowerCase() === "sec-ch-ua-full-version-list"
+        );
+        if (list?.value === versions) liveRuleIds.add(rule.id);
       }
     } catch (err) {
       safeLog(err, "read dynamic rules");
     }
 
     originHeaderRules.clear();
-    const orphanIds = new Set(liveRuleIds);
     let maxId = UA_RULE_ID_BASE - 1;
     for (const [origin, entry] of Object.entries(stored || {})) {
       maxId = Math.max(maxId, restoreStoredHeaderEntry(origin, entry, liveRuleIds, orphanIds));

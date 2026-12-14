@@ -4,24 +4,8 @@
 (() => {
   const U = globalThis.__static_block_utils__;
   const BRIDGE_EVENT = "__perf_ua_bi__";
-  const DEFAULT_PERSONA = {
-    architecture: "x86",
-    bitness: "64",
-    os: "windows",
-    platform: "Win32",
-    uaDataPlatform: "Windows",
-    uaOs: "Windows NT 10.0; Win64; x64",
-  };
-  const BRANDS = [
-    { brand: "Chromium", version: "152" },
-    { brand: "Google Chrome", version: "152" },
-    { brand: "Not.A/Brand", version: "24" },
-  ];
-  const FULL_VERSION_LIST = [
-    { brand: "Chromium", version: "152.0.0.0" },
-    { brand: "Google Chrome", version: "152.0.0.0" },
-    { brand: "Not.A/Brand", version: "24.0.0.0" },
-  ];
+  const { DEFAULT_PERSONA, appVersionFor, clientHintsFor, lowEntropyFor, userAgentFor } =
+    U.uaProfile;
   let disabled = false;
   let fingerprintPersona = null;
 
@@ -52,34 +36,6 @@
 
   U.setupBridge(BRIDGE_EVENT, 1000, applyConfigUpdate);
 
-  const userAgentFor = (p) =>
-    `Mozilla/5.0 (${p.uaOs}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36`;
-
-  const appVersionFor = (p) =>
-    `5.0 (${p.uaOs}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36`;
-
-  const platformVersionFor = (p) => (p.os === "windows" ? "10.0.0" : "15.0.0");
-
-  const copyBrands = (list) =>
-    list.map((brand) => ({ brand: brand.brand, version: brand.version }));
-
-  const highEntropyFor = (hint, p) => {
-    const values = {
-      architecture: p.architecture,
-      bitness: p.bitness,
-      brands: copyBrands(BRANDS),
-      formFactors: ["Desktop"],
-      fullVersionList: copyBrands(FULL_VERSION_LIST),
-      mobile: false,
-      model: "",
-      platform: p.uaDataPlatform,
-      platformVersion: platformVersionFor(p),
-      uaFullVersion: "152.0.0.0",
-      wow64: false,
-    };
-    return Object.prototype.hasOwnProperty.call(values, hint) ? values[hint] : undefined;
-  };
-
   const patchGetter = (target, prop, maskedValue) => {
     const found = target && U.descriptorOwnerFor(target, prop);
     if (!found) return;
@@ -107,17 +63,11 @@
 
   const highEntropyValues = (hints) => {
     const wanted = typeof hints === "string" ? [hints] : Array.from(hints || []);
-    const p = persona();
-    const out = {
-      brands: copyBrands(BRANDS),
-      mobile: false,
-      platform: p.uaDataPlatform,
-    };
+    const values = clientHintsFor(persona());
+    const { brands, mobile, platform } = values;
+    const out = { brands, mobile, platform };
     for (const hint of wanted) {
-      if (!Object.prototype.hasOwnProperty.call(out, hint)) {
-        const value = highEntropyFor(hint, p);
-        if (value !== undefined) out[hint] = value;
-      }
+      if (Object.prototype.hasOwnProperty.call(values, hint)) out[hint] = values[hint];
     }
     return Promise.resolve(out);
   };
@@ -141,12 +91,7 @@
         native && typeof native.toJSON === "function" ? native.toJSON : function toJSON() {};
       toJsonMethod = U.stealth(
         function toJSON() {
-          const p = persona();
-          return {
-            brands: copyBrands(BRANDS),
-            mobile: false,
-            platform: p.uaDataPlatform,
-          };
+          return lowEntropyFor(persona());
         },
         "toJSON",
         { length: 0, source: U.nativeSourceFor(nativeJson, "toJSON") }
@@ -160,9 +105,9 @@
           const value = Reflect.get(target, prop, target);
           return typeof value === "function" ? value.bind(target) : value;
         }
-        if (prop === "brands") return copyBrands(BRANDS);
-        if (prop === "mobile") return false;
-        if (prop === "platform") return persona().uaDataPlatform;
+        if (prop === "brands" || prop === "mobile" || prop === "platform") {
+          return lowEntropyFor(persona())[prop];
+        }
         if (prop === "toJSON") return toJsonMethod;
         if (prop === "getHighEntropyValues") return highEntropyMethod;
         const value = Reflect.get(target, prop, target);

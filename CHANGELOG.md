@@ -11,6 +11,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 - Corrected the [privacy policy](PRIVACY.md) to cover paused origins, compatibility warnings,
   persona generation, and what the log viewer clears, exports, and copies. This changes the
   disclosure only, not what Static stores or shares.
+- The page, network headers, and popup now use the same User-Agent and Client Hints
+  profile. After a version or brand change, Static discards outdated origin rules
+  instead of restoring them on startup ([#34](https://github.com/G-man3207/Static/issues/34)).
 
 ## [2.8.1] — 2026-11-13
 

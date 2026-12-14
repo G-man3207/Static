@@ -235,13 +235,13 @@ const enableFingerprintMask = async (extension, page) => {
   });
 };
 
-async function launchExtension({ args = [] } = {}) {
+async function launchExtension({ args = [], extensionDir = extensionPath } = {}) {
   const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), "static-profile-"));
   const context = await chromium.launchPersistentContext(userDataDir, {
     headless: false,
     args: [
-      `--disable-extensions-except=${extensionPath}`,
-      `--load-extension=${extensionPath}`,
+      `--disable-extensions-except=${extensionDir}`,
+      `--load-extension=${extensionDir}`,
       "--no-sandbox",
       ...withHostResolverRules(args),
     ],

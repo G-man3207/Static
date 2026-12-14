@@ -1,5 +1,6 @@
 const { expect, test } = require("./helpers/fingerprint-fixture");
 const { enableFingerprintMask } = require("./helpers/extension");
+const { uaFullVersion } = require("./helpers/ua-profile");
 
 test("Fingerprint masking returns standard keyboard layout", async ({ extension, page }) => {
   expect(await page.evaluate(() => typeof navigator.keyboard?.getLayoutMap)).toBe("function");
@@ -154,7 +155,7 @@ test("Fingerprint masking masks uaFullVersion in high entropy values", async ({
     };
   });
 
-  expect(result.uaFullVersion).toBe("152.0.0.0");
+  expect(result.uaFullVersion).toBe(uaFullVersion);
 });
 
 test("Fingerprint masking returns plausible mediaCapabilities info", async ({

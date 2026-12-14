@@ -694,6 +694,7 @@ npm run check
 - **A new script-layer probe vector (some new Web API that takes a URL)**: add a wrapper in `block_vectors.js`, following the existing `guardProp` / `patchWorkerCtor` patterns and the shared `U.wrapMethod` / `U.wrapGetter` / `U.wrapSetter` helpers in `block_utils.js`. Fetch/XHR Noise-mode decoys live in `block.js`; passive element decoys live in `block_element_decoys.js`. The scout's corresponding observation lives in `scout_probes.js` — add it there too so the vector is detected on unprotected pages.
 - **Style / CSSOM vectors**: add a scrubber in `block_style_vectors.js`, and the observation in `scout_probes.js`.
 - **Iframe attribute normalization**: adjust the token allowlists in `block_iframe_attrs.js`.
+- **User-Agent version and brands**: edit `FULL_VERSION` or `FULL_VERSION_LIST` in `ua_profile.js`. The page, request headers, and popup share that profile. `tests/ua-spoof.spec.js` checks them together with a simulated version bump.
 - **A new content-script file**: list it in `MAIN_WORLD_SCRIPTS`, `ISOLATED_WORLD_SCRIPTS`, `SCOUT_MAIN_SCRIPTS`, or `SCOUT_ISOLATED_SCRIPTS` in `service_worker_utils.js`, not in `manifest.json`. The service worker registers those lists; give a script a `when` condition if it should only load while its feature is on.
 
 ## Layout
@@ -706,6 +707,7 @@ static/
 ├── site_signals.js          # recommendation engine: scoring, verdict matrix, reason copy
 ├── site_dnr.js              # site-scoped DNR rules and ruleset preferences
 ├── block_utils.js           # Shared MAIN/ISOLATED utility helpers
+├── ua_profile.js            # Shared User-Agent and Client Hints for the page, worker, and popup
 ├── block_ua.js              # MAIN-world user-agent, platform, and Client Hints scrubbing
 ├── block_adaptive.js        # MAIN-world observe-only adaptive behavior logging
 ├── block.js                 # MAIN-world fetch/XHR blocker + Noise decoys
