@@ -3,7 +3,12 @@
 const http = require("http");
 const { expect, test } = require("./helpers/extension-fixture");
 const { expectApiSurface, getApiSurface } = require("./helpers/api-surface");
-const { launchExtension, resetStorage, staticPageTraces } = require("./helpers/extension");
+const {
+  launchExtension,
+  resetStorage,
+  setStorage,
+  staticPageTraces,
+} = require("./helpers/extension");
 const { visibleContentRatio } = require("./helpers/png");
 const { startFixtureServer } = require("./helpers/server");
 
@@ -2949,6 +2954,43 @@ test("log viewer shows playbook drift indicators and reasons", async ({ extensio
   await expect(logPage.getByText("image 30, script 30")).toBeVisible();
 });
 
+test("log viewer origin details are keyboard accessible and expose their expanded state", async ({
+  extension,
+}) => {
+  await setStorage(extension, {
+    probe_log: {
+      "https://first.test": { idCounts: { [PROBED_ID]: 2 }, lastUpdated: Date.now() },
+      "https://second.test": { idCounts: { [OTHER_ID]: 1 }, lastUpdated: Date.now() },
+    },
+  });
+  const logPage = await extension.context.newPage();
+  await logPage.goto(`chrome-extension://${extension.extensionId}/log.html`);
+
+  await expect(logPage.getByRole("table")).toBeVisible();
+  await logPage.getByRole("button", { name: "Clear log" }).focus();
+  for (const [origin, id, key] of [
+    ["https://first.test", PROBED_ID, "Enter"],
+    ["https://second.test", OTHER_ID, "Space"],
+  ]) {
+    const toggle = logPage.getByRole("button", { name: origin, exact: true });
+    await logPage.keyboard.press("Tab");
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toHaveCSS("outline-style", "solid");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const detail = logPage.locator(`tr#${await toggle.getAttribute("aria-controls")}`);
+    await expect(detail).toBeAttached();
+    await expect(detail).toBeHidden();
+
+    await logPage.keyboard.press(key);
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(detail.getByRole("cell", { name: id })).toBeVisible();
+    await logPage.keyboard.press(key);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(detail).toBeHidden();
+    await expect(toggle).toBeFocused();
+  }
+});
+
 test("log viewer ranks origins by severity and explains adaptive reason tokens", async ({
   extension,
 }) => {
@@ -2995,7 +3037,11 @@ test("log viewer ranks origins by severity and explains adaptive reason tokens",
   await expect(rows.nth(0)).toContainText("High");
   await expect(rows.nth(1)).toContainText("https://low.test");
 
-  await logPage.getByText("https://severe.test").click();
+  await rows.first().getByText("High").click();
+  await expect(logPage.getByRole("button", { name: "https://severe.test" })).toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
   await expect(logPage.getByText("Signal guide")).toBeVisible();
   await expect(logPage.getByText(/DOM observer/)).toBeVisible();
   await expect(logPage.getByText(/Input hooks/)).toBeVisible();
