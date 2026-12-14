@@ -571,6 +571,12 @@ rulesets are disabled and the scoped dynamic copies are the only network lists â
 two files, well under Chrome's dynamic-rule budget. In Every site mode no scoped copies exist and the
 static rulesets are enabled again.
 
+**If the browser rejects a per-site update**, Static saves your choices and keeps the previous
+network rules. If the first protected site has no previous rules to keep, the selected lists apply
+**to every site** until the browser accepts the update. The popup and Sites page warn you when
+this happens. Static retries automatically after one second and checks again when settings change
+or the extension wakes up.
+
 If you turn on `captcha_vendors` while sites are protected, the CAPTCHA list is applied to those
 sites as well. The same trade-off as before: sign-in flows that use Cloudflare Turnstile, Arkose, or
 DataDome CAPTCHA/device checks can break, so leave it off unless you need it.

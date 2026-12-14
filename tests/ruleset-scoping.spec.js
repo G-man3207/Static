@@ -450,49 +450,54 @@ base("a failed ruleset load rejects apply and leaves the previous state untouche
   ]);
 });
 
-base("a rejected dynamic-rule update propagates and the next apply recovers", async () => {
-  const harness = createHarness({ enabled: ["fingerprint_vendors"] });
-  harness.dnr.hooks.updateDynamicRules = (update) => {
-    if (Array.isArray(update.addRules) && update.addRules.length > 0) {
-      throw new Error("dynamic rule budget exceeded");
-    }
-  };
-  const options = applyOptions();
+const rejectScopedAdds = ({ addRules }) => {
+  if (addRules?.length) throw new Error("dynamic rule budget exceeded");
+};
 
-  const error = await captureError(harness.siteDnr.apply(options));
-  expect(error).toBeInstanceOf(Error);
-  expect(error.message).toMatch(/dynamic rule budget exceeded/);
-  // Static rulesets are disabled before the dynamic update: the caller retries.
-  expect(harness.dnr.state.enabled).toEqual([]);
-  expect(harness.dnr.state.dynamic).toEqual([]);
+base(
+  "a failed switch to per-site keeps the active static lists until a successful retry",
+  async () => {
+    const { dnr, siteDnr } = createHarness({ enabled: RULESET_IDS });
+    dnr.hooks.updateDynamicRules = rejectScopedAdds;
+    await expect(siteDnr.apply(applyOptions())).rejects.toThrow("dynamic rule budget exceeded");
+    expect(dnr.state.enabled).toEqual(RULESET_IDS);
+    expect(dnr.calls.updateEnabledRulesets).toEqual([]);
+    expect(dnr.state.dynamic).toEqual([]);
 
-  harness.dnr.hooks.updateDynamicRules = null;
-  const retried = await harness.siteDnr.apply(options);
-  expect(retried.scopedRules).toBe(RULE_COUNTS.fingerprint_vendors);
-  expect(scopedIdsOf(harness.dnr.state)).toHaveLength(RULE_COUNTS.fingerprint_vendors);
+    dnr.hooks.updateDynamicRules = null;
+    await siteDnr.apply(applyOptions());
+    expect(dnr.state.enabled).toEqual([]);
+    expect(scopedIdsOf(dnr.state)).toHaveLength(RULE_COUNTS.fingerprint_vendors);
+  }
+);
+
+base("a rejected first site falls back to only the preferred static lists", async () => {
+  const { dnr, siteDnr } = createHarness();
+  const options = applyOptions({ prefs: { captcha_vendors: true, fingerprint_vendors: false } });
+  dnr.hooks.updateDynamicRules = rejectScopedAdds;
+  await expect(siteDnr.apply(options)).rejects.toThrow("dynamic rule budget exceeded");
+  expect(dnr.state.enabled).toEqual(["captcha_vendors"]);
+
+  dnr.hooks.updateDynamicRules = null;
+  await siteDnr.apply(options);
+  expect(dnr.state.enabled).toEqual([]);
+  expect(scopedIdsOf(dnr.state)).toHaveLength(RULE_COUNTS.captcha_vendors);
 });
 
-base("a combined dynamic update falls back to remove-then-add", async () => {
-  const seedRule = {
-    action: { type: "block" },
-    condition: { initiatorDomains: ["old.test"], resourceTypes: ["script"], urlFilter: "||old^" },
-    id: 50001,
-    priority: 1,
-  };
-  const harness = createHarness({
-    dynamic: [seedRule],
-    enabled: ["fingerprint_vendors"],
-    hooks: {
-      updateDynamicRules: (update) => {
-        if (update.addRules && update.removeRuleIds) throw new Error("update too large");
-      },
-    },
-  });
+base("a rejected replacement never removes the working scoped rules separately", async () => {
+  const { dnr, siteDnr } = createHarness({ dynamic: [{ id: 9999 }] });
+  await siteDnr.apply(applyOptions({ sites: ["old.test"] }));
+  const before = clone(dnr.state);
+  dnr.hooks.updateDynamicRules = rejectScopedAdds;
+  const options = applyOptions({ sites: ["old.test", "new.test"] });
+  await expect(siteDnr.apply(options)).rejects.toThrow("dynamic rule budget exceeded");
+  expect(dnr.state).toEqual(before);
+  expect(dnr.calls.updateDynamicRules).toHaveLength(2);
 
-  const result = await harness.siteDnr.apply(applyOptions());
-  expect(result.scopedRules).toBe(RULE_COUNTS.fingerprint_vendors);
-  expect(harness.dnr.calls.updateDynamicRules).toHaveLength(3);
-  expect(scopedRulesOf(harness.dnr.state)[0].condition.initiatorDomains).toEqual(["paypal.com"]);
+  dnr.hooks.updateDynamicRules = null;
+  await siteDnr.apply(options);
+  expect(dnr.state.dynamic).toContainEqual({ id: 9999 });
+  expect(scopedRulesOf(dnr.state)[0].condition.initiatorDomains).toEqual(["new.test", "old.test"]);
 });
 
 base("apply serializes concurrent calls", async () => {

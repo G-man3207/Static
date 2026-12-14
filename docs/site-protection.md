@@ -798,7 +798,7 @@ Every message carries its `type`; the handler table is `messageHandlers` in
 | `static_get_details`                                                                                                       | `{tabId}`                                       | details above                                                                                    | existing                                                                                                                                                                                                                |
 | `static_get_persona`                                                                                                       | `{}`                                            | `{disabled, mode, siteKey, …persona fields}`                                                     | bridge; `disabled = !maskedHere`; the live-off path                                                                                                                                                                     |
 | `static_set_site_decision`                                                                                                 | `{site?, origin?, state: "on"\|"off"\|"clear"}` | `{ok, site, decision, mode, siteDecisions}`                                                      | popup sends `origin`; sites page sends `site`. Source is `"sites-page"` when the message says so or carries `site` without `origin`, else `"popup"`. Bad input → `{ok:false, error}` and no write                       |
-| `static_set_protection_mode`                                                                                               | `{mode}`                                        | `{ok, mode, unchanged}`                                                                          | validates; applies registrations, DNR, header rules, badges. Same mode → success with `unchanged:true`                                                                                                                  |
+| `static_set_protection_mode`                                                                                               | `{mode}`                                        | `{ok, mode, unchanged}`                                                                          | validates; applies registrations, DNR, header rules, badges. Same mode → retry with `unchanged:true`                                                                                                                    |
 | `static_dismiss_onboarding`                                                                                                | `{}`                                            | `{ok, dismissed:true}`                                                                           | writes `onboarding_dismissed`                                                                                                                                                                                           |
 | `static_set_ruleset_enabled`                                                                                               | `{id, enabled}`                                 | `{ok, id, enabled, prefs}`                                                                       | persists `ruleset_prefs` + `ruleset_prefs_captured`, then applies. Unknown id → `{ok:false, error}`                                                                                                                     |
 | `static_get_sites_overview`                                                                                                | `{}`                                            | `{mode, protected, declined, seen, paused, caps, prefs, onboardingDismissed}`                    | lists as in the sites page section                                                                                                                                                                                      |
@@ -814,12 +814,15 @@ Every message carries its `type`; the handler table is `messageHandlers` in
 `off` record for the site; `"off"` does the same but also writes
 `probesAt = current observed probe total` (0 when none) so the popup can report
 "new checks since"; `"clear"` removes the record. After the storage write the
-worker runs the serialized reconciler (content scripts → scoped DNR → UA header
-rules → badges) and then broadcasts `static_persona_update`; it responds only after
-all of that, so the popup can reload knowing the page will be protected.
+worker runs the serialized reconciler and broadcasts `static_persona_update`.
+The popup reloads the tab only on success. Setting the current protection mode
+again skips the write (`unchanged: true`) but still reconciles the saved settings.
 
-`static_set_protection_mode` with the same value is a no-op success (`unchanged:
-true`) and still runs the reconciler once.
+If a change is saved but the reconciler fails, the response includes
+`{ok: false, saved: true, error}` alongside the saved values. This differs from
+an invalid request, which makes no write. `static_get_details` and
+`static_get_sites_overview` return the latest `protectionError` for the popup
+and Sites page, or `null` after a successful reconcile.
 
 ### Badge and action title
 
@@ -879,9 +882,9 @@ Behavior:
   static rulesets and disables the other (today's behavior), then removes every
   scoped dynamic rule (`id >= 50000`). The browser manages the static lists by
   ID, so the worker does not need to read their JSON.
-- `mode === "per_site"`: disable both static rulesets, then write dynamic rules
-  derived from the enabled prefs. Each scoped copy is the static rule's `action`
-  and `condition` untouched (including Firefox-stripped `resourceTypes`), plus
+- `mode === "per_site"`: write the dynamic rules derived from the enabled
+  prefs before disabling the static rulesets. Each scoped copy keeps the static
+  rule's `action` and `condition` untouched (including Firefox-stripped `resourceTypes`), plus
   `condition.initiatorDomains = sites`, and
   `id = 50000 + rulesetIndex * 1000 + staticRuleId` (`rulesetIndex`: 0 =
   fingerprint, 1 = CAPTCHA). Sites are lowercased, trimmed, deduped, sorted and
@@ -902,14 +905,15 @@ Behavior:
 - `site_dnr.js` must not hardcode resource types that Firefox's build strips: it
   copies `condition` (and `action`) from the JSON files, which `build-firefox.js`
   already rewrites.
-- Both the ruleset load and the two `updateDynamicRules` phases are validated
-  before the static state is touched, and the whole update is idempotent: a
-  failed load/update rejects `apply`, the service worker logs it through
-  `safeLog`, leaves whatever DNR state it had, and retries on the next mode, pref,
-  decision, install, or startup reconcile. Scoped removals happen in the same
-  `updateDynamicRules` call as additions when possible; a browser that rejects
-  the combined call gets a remove-then-add fallback. `apply` calls are serialized
-  on one promise chain so two quick clicks cannot interleave.
+- `apply` calls are serialized. A single atomic `updateDynamicRules` call
+  removes the old scoped rules and adds their replacements. A rejection leaves
+  the previous scoped or global lists intact. If the first scoped write fails
+  with neither in place, Static enables the preferred static lists globally
+  until a successful reconcile. The UI warns when lists apply to every site.
+- A rejected `apply` does not stop header, content-script or badge updates.
+  The worker reports the failure and schedules one retry after a second, using
+  the latest stored settings. Another reconcile supersedes a pending retry.
+  Persistent errors are retried on the next settings change or worker startup.
 - In `per_site` mode the service worker also removes the pause-allow dynamic
   rules (nothing global is blocked, so a "paused" origin needs no exception) and
   the bare-host outrank rules. In `always` mode it restores them from

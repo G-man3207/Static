@@ -380,6 +380,41 @@ test("protect this site blocks later probes and the card switches to the on stat
   await expect(popupAgain.locator("#cumulative")).toBeVisible();
 });
 
+test("a rejected first site warns about global blocking instead of reloading", async ({
+  extension,
+  server,
+}) => {
+  await setStorage(extension, {
+    protection_mode: "per_site",
+    ruleset_prefs: { captcha_vendors: false, fingerprint_vendors: true },
+  });
+  const page = await openFixturePage(extension, server);
+  const tabId = await tabIdForPage(extension, page);
+  const popup = await openPopupForTab(extension, tabId);
+  await extension.serviceWorker.evaluate(() => {
+    const dnr = chrome.declarativeNetRequest;
+    const update = dnr.updateDynamicRules;
+    // Let Chrome reject a duplicate scoped ID, leaving header writes alone.
+    dnr.updateDynamicRules = (change) => {
+      const scoped = change.addRules?.find((rule) => rule.id >= 50000);
+      if (!scoped) return update(change);
+      return update({ ...change, addRules: [...change.addRules, scoped] });
+    };
+  });
+
+  await popup.locator("#site-protect").click();
+  await expect(popup.locator("#site-note")).toContainText("every site");
+  await expect(popup.locator("#site-protect")).toBeEnabled();
+  expect(await pageLoads(page)).toBe(1);
+  expect(await popup.evaluate(() => chrome.declarativeNetRequest.getEnabledRulesets())).toEqual([
+    "fingerprint_vendors",
+  ]);
+  await popup.reload();
+  await expect(popup.locator("#mode-note")).toContainText("every site");
+  await popup.goto(`chrome-extension://${extension.extensionId}/sites.html`);
+  await expect(popup.locator("#action-error")).toContainText("every site");
+});
+
 test("leave it off keeps the decision and later reports new checks quietly", async ({
   extension,
   server,

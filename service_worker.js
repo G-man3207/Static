@@ -362,11 +362,37 @@ const probeLogSeeds = (probeLog, evidence) => {
 // content-script registrations, scoped network rules, UA header rules and badge
 // titles. Every mode/decision/ruleset change funnels through it, so two quick
 // clicks cannot leave static rulesets half-enabled.
-let protectionRuntimeChain = Promise.resolve();
+const DNR_RETRY_MS = 1000;
+let dnrRetryTimer;
+// A failed reconcile does not undo the storage write. Let callers distinguish
+// that case from an invalid request, and keep the last result for the UI.
+const protectionResult = (error) => (error ? { ok: false, saved: true, error } : { ok: true });
+let protectionRuntimeChain = Promise.resolve(protectionResult());
+
+const networkErrorMessage = async (mode) => {
+  if (mode === "per_site") {
+    try {
+      const enabled = await chrome.declarativeNetRequest.getEnabledRulesets();
+      if (enabled.some((id) => SITE_DNR.RULESET_IDS.includes(id))) {
+        return "Settings saved, but network blocking applies to every site. Try again.";
+      }
+    } catch {
+      // Report the apply failure even when the browser can't confirm coverage.
+    }
+  }
+  return "Settings saved, but Static couldn't update network blocking. Try again.";
+};
+
+const cancelDnrRetry = () => {
+  if (dnrRetryTimer) clearTimeout(dnrRetryTimer);
+  dnrRetryTimer = null;
+};
 
 const refreshProtectionRuntime = (reason, startupHeaders) => {
   protectionRuntimeChain = protectionRuntimeChain
     .then(async () => {
+      // Any newer reconcile is itself a retry and reads the latest settings.
+      cancelDnrRetry();
       const settings = await chrome.storage.local.get({
         protection_mode: DEFAULT_PROTECTION_MODE,
         site_decisions: {},
@@ -378,15 +404,19 @@ const refreshProtectionRuntime = (reason, startupHeaders) => {
       // 1. Pause exceptions only matter while the network lists are global.
       await reconcilePauseAllowRules(paused);
       // 2. Global lists in always mode, initiator-scoped copies in per-site.
-      if (SITE_DNR && typeof SITE_DNR.apply === "function") {
-        try {
-          await SITE_DNR.apply({
-            mode,
-            prefs,
-            sites: mode === "per_site" ? siteDecisionsOn(settings.site_decisions) : [],
-          });
-        } catch (err) {
-          safeLog(err, `site dnr apply (${reason})`);
+      let error;
+      try {
+        await SITE_DNR.apply({
+          mode,
+          prefs,
+          sites: mode === "per_site" ? siteDecisionsOn(settings.site_decisions) : [],
+        });
+      } catch (err) {
+        safeLog(err, `site dnr apply (${reason})`);
+        error = await networkErrorMessage(mode);
+        // Retry transient failures once, not indefinitely on a rejected rule.
+        if (reason !== "dnr-retry") {
+          dnrRetryTimer = setTimeout(() => refreshProtectionRuntime("dnr-retry"), DNR_RETRY_MS);
         }
       }
       // 3. UA/Client-Hints: one global rule or one origin rule set per site.
@@ -394,8 +424,12 @@ const refreshProtectionRuntime = (reason, startupHeaders) => {
       // 4. Registration set and badge text.
       await syncContentScripts();
       await refreshAllBadges();
+      return protectionResult(error);
     })
-    .catch((err) => safeLog(err, `protection runtime (${reason})`));
+    .catch((err) => {
+      safeLog(err, `protection runtime (${reason})`);
+      return protectionResult("Static couldn't apply your saved protection settings. Try again.");
+    });
   return protectionRuntimeChain;
 };
 
@@ -2133,6 +2167,7 @@ const detailsResponseFor = async (tabId, stored, origin) => {
     paused,
     playbook: originProbeEntry ? latestPlaybookSnapshot(originProbeEntry) : null,
     protectedHere: maskedHere,
+    protectionError: (await protectionRuntimeChain).error || null,
     replayDetected: !!(origin && stored.replay_log[origin]),
     replayMode: stored.replay_mode,
     researchLogging: !!stored.research_logging,
@@ -2350,7 +2385,7 @@ const handleSetSiteDecision = (msg, _sender, sendResponse) => {
     const source =
       msg.source === "sites-page" || (msg.site && !msg.origin) ? "sites-page" : "popup";
     const decisions = await commitSiteDecision(siteKey, state, source);
-    await refreshProtectionRuntime(`site:${siteKey}:${state}`);
+    const result = await refreshProtectionRuntime(`site:${siteKey}:${state}`);
     await notifyProtectionChange();
     const resolvedState = state === "clear" ? "undecided" : state;
     sendResponse({
@@ -2360,7 +2395,7 @@ const handleSetSiteDecision = (msg, _sender, sendResponse) => {
           await chrome.storage.local.get({ protection_mode: DEFAULT_PROTECTION_MODE })
         ).protection_mode,
       }),
-      ok: true,
+      ...result,
       site: siteKey,
       siteDecisions: decisions,
       state: resolvedState,
@@ -2380,9 +2415,9 @@ const handleSetProtectionMode = (msg, _sender, sendResponse) => {
       await chrome.storage.local.set({ [PROTECTION_MODE_KEY]: msg.mode });
     }
     if (msg.mode === "per_site") await serialize(initializeEvidence);
-    await refreshProtectionRuntime(`mode:${msg.mode}`);
+    const result = await refreshProtectionRuntime(`mode:${msg.mode}`);
     await notifyProtectionChange();
-    sendResponse({ mode: await readProtectionMode(), ok: true, unchanged: before === msg.mode });
+    sendResponse({ ...result, mode: await readProtectionMode(), unchanged: before === msg.mode });
   })();
   return true;
 };
@@ -2406,8 +2441,8 @@ const handleSetRulesetEnabled = (msg, _sender, sendResponse) => {
       [RULESET_PREFS_KEY]: prefs,
       ruleset_prefs_captured: true,
     });
-    await refreshProtectionRuntime(`ruleset:${msg.id}`);
-    sendResponse({ enabled: prefs[msg.id], id: msg.id, ok: true, prefs });
+    const result = await refreshProtectionRuntime(`ruleset:${msg.id}`);
+    sendResponse({ ...result, enabled: prefs[msg.id], id: msg.id, prefs });
   })();
   return true;
 };
@@ -2486,6 +2521,7 @@ const handleGetSitesOverview = (_msg, _sender, sendResponse) => {
       paused,
       prefs,
       protected: protectedRows,
+      protectionError: (await protectionRuntimeChain).error || null,
       seen: seenRows,
     });
   })();
@@ -2505,8 +2541,8 @@ const handleClearSiteDecisions = (msg, _sender, sendResponse) => {
         await removeEvidence(sites, [TAB_SEEN_KEY]);
         return sites.length;
       });
-      await refreshProtectionRuntime("clear-seen");
-      sendResponse({ cleared, ok: true, scope: "seen" });
+      const result = await refreshProtectionRuntime("clear-seen");
+      sendResponse({ ...result, cleared, scope: "seen" });
       return;
     }
     await serialize(() =>
@@ -2515,9 +2551,9 @@ const handleClearSiteDecisions = (msg, _sender, sendResponse) => {
         [TAB_SEEN_KEY]: {},
       })
     );
-    await refreshProtectionRuntime("clear-all");
+    const result = await refreshProtectionRuntime("clear-all");
     await notifyProtectionChange();
-    sendResponse({ cleared: true, ok: true, scope: "all" });
+    sendResponse({ ...result, cleared: true, scope: "all" });
   })();
   return true;
 };
@@ -2669,9 +2705,9 @@ const handleSetSiteDisabled = (msg, _sender, sendResponse) => {
         return;
       }
       await commitSiteDecision(siteKey, disabled ? "off" : "clear", "popup");
-      await refreshProtectionRuntime(`site-disabled:${siteKey}`);
+      const result = await refreshProtectionRuntime(`site-disabled:${siteKey}`);
       await notifyProtectionChange();
-      sendResponse({ mode: "per_site", ok: true, site: siteKey });
+      sendResponse({ ...result, mode: "per_site", site: siteKey });
       return;
     }
 
@@ -2684,7 +2720,7 @@ const handleSetSiteDisabled = (msg, _sender, sendResponse) => {
     }
     await chrome.storage.local.set({ disabled_origins });
     if (disabled) await removeOriginHeaderRule(origin);
-    await refreshProtectionRuntime("always-pause");
+    const result = await refreshProtectionRuntime("always-pause");
     // Notify tabs on this host (any port) so content scripts update immediately.
     const tabs = await chrome.tabs.query({});
     await Promise.all(
@@ -2712,7 +2748,7 @@ const handleSetSiteDisabled = (msg, _sender, sendResponse) => {
         ]);
       })
     );
-    sendResponse({ mode: "always", ok: true });
+    sendResponse({ ...result, mode: "always" });
   })();
   return true;
 };
