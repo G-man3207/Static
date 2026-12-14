@@ -612,6 +612,79 @@ test("manifest declares Firefox gecko settings for AMO signing", () => {
   expect(gecko.data_collection_permissions).toEqual({ required: ["none"] });
 });
 
+test("Chrome and Firefox zips include only release files, even on rebuild", () => {
+  test.skip(!process.env.CI, "Package checks require the system zip and unzip commands");
+  const { execFileSync } = require("child_process");
+  const os = require("os");
+  // Derive the expected runtime files independently of the builder's allowlist.
+  const expected = new Set([
+    "manifest.json",
+    ...collectManifestFiles(readJson("manifest.json")),
+    ...collectExtensionPageFiles(),
+    "icons/icon.png",
+    "rules/META.json",
+    "CHANGELOG.md",
+    "LICENSE",
+    "PRIVACY.md",
+    "README.md",
+  ]);
+  const builders = ["build-zip.js", "build-firefox.js"];
+  const localFiles = [
+    "signing.pem",
+    "private.key",
+    "cert.p12",
+    "cert.pfx",
+    ".env",
+    ".env.local",
+    ".npmrc",
+    ".netrc",
+    "playwright-report/index.html",
+    "test-results/trace.zip",
+    ".vscode/settings.json",
+    ".idea/workspace.xml",
+    "rules/.env.test",
+    "icons/local.key",
+    "local-only.js",
+  ];
+
+  // Use a disposable checkout, never the developer's local config or keys.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "static-packages-"));
+  const cwd = path.join(tmp, "checkout");
+  try {
+    for (const file of [...expected, ...builders]) {
+      const target = path.join(cwd, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(path.join(repoRoot, file), target);
+    }
+    for (const file of localFiles) {
+      const target = path.join(cwd, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, "dummy");
+    }
+    const zip = path.join(cwd, "release.zip");
+    for (const builder of builders) {
+      const extracted = path.join(tmp, builder);
+      // An old archive may still contain entries that no longer belong there.
+      execFileSync("zip", ["-q", zip, ".env"], { cwd });
+      execFileSync(process.execPath, [builder, zip], { cwd });
+      execFileSync("unzip", ["-q", zip, "-d", extracted]);
+      const contents = fs.readdirSync(extracted, { recursive: true });
+      expect(contents.sort(), builder).toEqual([...expected, "icons", "rules"].sort());
+    }
+
+    // A listed path must not pull in a local key through a symlink.
+    const previous = fs.readFileSync(zip);
+    fs.unlinkSync(path.join(cwd, "popup.js"));
+    fs.symlinkSync("private.key", path.join(cwd, "popup.js"));
+    expect(() =>
+      execFileSync(process.execPath, ["build-firefox.js", zip], { cwd, stdio: "pipe" })
+    ).toThrow(/without symlinks: popup\.js/);
+    expect(fs.readFileSync(zip).equals(previous)).toBe(true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("Firefox build strips unsupported DNR types and adds event-page scripts", () => {
   // Needs system zip/unzip; validate.yml already builds the Firefox package and
   // runs web-ext lint. Keep this transform assertion in CI only so husky and
