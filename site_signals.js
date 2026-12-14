@@ -17,6 +17,7 @@
 //             actually run if the user masked the site.
 //   evidence  capped counts + fixed catalog keys, never page URLs or text.
 (() => {
+  const { normalizeDecisionState, normalizeProtectionMode } = globalThis.__static_site_state__;
   const EMPTY_CATALOG = {
     compat: [],
     device: [],
@@ -386,12 +387,11 @@
       source.compatWarning && countValue(source.compatWarning.total) > 0
         ? source.compatWarning
         : null;
-    const decision = ["on", "off"].includes(source.decision) ? source.decision : "undecided";
     return {
       compatWarning: warning,
-      decision,
+      decision: normalizeDecisionState(source.decision),
       fingerprintMode: source.fingerprintMode === "mask" ? "mask" : "off",
-      mode: source.mode === "always" ? "always" : "per_site",
+      mode: normalizeProtectionMode(source.mode),
       now: clampInt(source.now, Number.MAX_SAFE_INTEGER) || Date.now(),
       pausedBefore: !!source.pausedBefore,
       replayMode: typeof source.replayMode === "string" ? source.replayMode : "off",

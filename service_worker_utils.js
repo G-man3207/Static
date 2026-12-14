@@ -1,8 +1,9 @@
-/* eslint-disable max-lines -- registrations, caps, playbook and drift helpers share one dependency-free module */
 // Static - pure service-worker helpers for caps, playbooks, and drift scoring.
 globalThis.__static_sw_utils__ = (() => {
   const CFG = globalThis.__static_config__;
   const H = CFG.helpers;
+  // Only registrations need site state. The log page also loads this file.
+  const siteState = globalThis.__static_site_state__;
   const sumCounts = (counts) => {
     let total = 0;
     for (const value of Object.values(counts || {})) {
@@ -383,55 +384,10 @@ globalThis.__static_sw_utils__ = (() => {
   const PROTECTION_MODES = ["per_site", "always"];
   const MAX_SITE_DECISIONS = 250;
   const MAX_EVIDENCE_SITES = 200;
-  const PATTERN_HOST_RE = /^[a-z0-9.-]+$/;
-
-  // Firefox never matches patterns with ports, and one malformed pattern makes
-  // the browser reject the whole registration. Only plain http(s) hostnames
-  // become patterns; any other paused origin keeps the in-page pause.
-  const pausedOriginPattern = (origin) => {
-    let url;
-    try {
-      url = new URL(origin);
-    } catch {
-      return null;
-    }
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    if (!PATTERN_HOST_RE.test(url.hostname)) return null;
-    return `${url.protocol}//${url.hostname}/*`;
-  };
-
-  // Pausing works per host (patterns carry no port), so an origin's pause
-  // entries are its own key plus any paused origin with the same pattern.
-  const pausedOriginsLike = (origin, disabledOrigins) => {
-    const pattern = pausedOriginPattern(origin);
-    return Object.keys(disabledOrigins || {}).filter(
-      (key) =>
-        disabledOrigins[key] &&
-        (key === origin || (!!pattern && pausedOriginPattern(key) === pattern))
-    );
-  };
-  const isOriginPaused = (origin, disabledOrigins) =>
-    !!origin && pausedOriginsLike(origin, disabledOrigins).length > 0;
-
-  const protectionModeFor = (settings) =>
-    settings && settings.protection_mode === "always" ? "always" : "per_site";
-
-  const decisionStateFor = (siteKey, siteDecisions) => {
-    const entry = (siteDecisions || {})[siteKey];
-    if (!entry || typeof entry !== "object") return "undecided";
-    if (entry.state === "on") return "on";
-    if (entry.state === "off") return "off";
-    return "undecided";
-  };
-
-  const siteDecisionsOn = (siteDecisions) =>
-    Object.keys(siteDecisions || {})
-      .filter((siteKey) => decisionStateFor(siteKey, siteDecisions) === "on")
-      .sort();
 
   const siteDecisionPatterns = (siteDecisions) => {
     const patterns = new Set();
-    for (const siteKey of siteDecisionsOn(siteDecisions)) {
+    for (const siteKey of siteState.siteDecisionsOn(siteDecisions)) {
       for (const pattern of H.sitePatternsFor(siteKey) || []) patterns.add(pattern);
     }
     return [...patterns].sort();
@@ -443,12 +399,7 @@ globalThis.__static_sw_utils__ = (() => {
   //               every other page. The scout pair's excludeMatches mirror the
   //               full stack's matches, so exactly one set runs per frame.
   const contentScriptRegistrationsFor = (settings) => {
-    const mode = protectionModeFor(settings);
-    const paused = Object.keys(settings.disabled_origins || {})
-      .filter((origin) => settings.disabled_origins[origin])
-      .map(pausedOriginPattern)
-      .filter(Boolean);
-    const pausedPatterns = [...new Set(paused)].sort();
+    const mode = siteState.protectionModeFor(settings);
     const fullMain = MAIN_WORLD_SCRIPTS.filter((s) => !s.when || s.when(settings)).map(
       (s) => s.file
     );
@@ -459,6 +410,11 @@ globalThis.__static_sw_utils__ = (() => {
       runAt: "document_start",
     };
     if (mode === "always") {
+      const paused = siteState
+        .pausedOrigins(settings.disabled_origins)
+        .map(siteState.pausedOriginPattern)
+        .filter(Boolean);
+      const pausedPatterns = [...new Set(paused)].sort();
       return [
         {
           ...shared,
@@ -551,13 +507,7 @@ globalThis.__static_sw_utils__ = (() => {
     SCOUT_MAIN_SCRIPTS,
     contentScriptRegistrationsFor,
     contentScriptsInSync,
-    decisionStateFor,
-    isOriginPaused,
-    pausedOriginPattern,
-    pausedOriginsLike,
-    protectionModeFor,
     siteDecisionPatterns,
-    siteDecisionsOn,
     enforceCaps,
     ensurePlaybookWeek,
     latestPlaybookComparison,

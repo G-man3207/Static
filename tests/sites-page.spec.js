@@ -4,7 +4,14 @@
 // "static_get_sites_overview" message and writes decisions back through the
 // existing site-decision / protection-mode / paused-origin messages, so these
 // tests seed chrome.storage.local and drive the real page.
-const { allSiteEvidence, evidenceRecords } = require("./helpers/extension");
+const {
+  allSiteEvidence,
+  callMessageHandler,
+  evidenceRecords,
+  getDetails,
+  staticPageTraces,
+  tabIdForUrl,
+} = require("./helpers/extension");
 const { expect, test } = require("./helpers/extension-fixture");
 
 const NOW = Date.now();
@@ -76,6 +83,82 @@ const openSites = async (extension, seed = {}) => {
   await expectOverviewLoaded(page);
   return { errors, page };
 };
+
+// A saved choice and a pause can coexist after a mode switch. Exercise the
+// real worker, content-script registrations and both extension pages together.
+/** @type {Array<[string, string | null, boolean, string, boolean]>} */
+const siteStateCases = [
+  // mode, stored state, pause on another port, normalized decision, protected here
+  ["per_site", "on", true, "on", true],
+  ["per_site", "off", false, "off", false],
+  ["per_site", null, false, "undecided", false],
+  ["per_site", "invalid", false, "undecided", false],
+  ["always", "off", false, "off", true],
+  ["always", "on", true, "on", false],
+];
+
+for (const [mode, state, paused, expected, protectedHere] of siteStateCases) {
+  test(`shared site state: ${mode}, decision ${state}, paused ${paused}`, async ({
+    extension,
+    server,
+  }) => {
+    const site = new URL(server.origin).hostname;
+    const pauseOrigin = `http://${site}:1234`;
+    const { page: sites } = await openSites(extension, {
+      disabled_origins: { [pauseOrigin]: paused },
+      evidence: { [site]: evidenceFor() },
+      protection_mode: mode,
+      site_decisions: state ? { [site]: decision(state) } : {},
+    });
+    const page = await extension.context.newPage();
+    await page.goto(server.url("/blank.html"));
+    const tabId = await tabIdForUrl(extension, page.url());
+    const details = await getDetails(extension, tabId);
+    expect(details).toMatchObject({
+      decision: expected,
+      disabled: !protectedHere,
+      mode,
+      paused,
+      protectedHere,
+      site: { decision: expected, paused, protectedHere },
+    });
+    const sender = { tab: { id: tabId, url: page.url() } };
+    const persona = await callMessageHandler(extension, "static_get_persona", {}, sender);
+    expect(persona.disabled).toBe(!protectedHere);
+    const traces = await staticPageTraces(page);
+    expect(traces.platformGetter.includes("block_ua.js")).toBe(protectedHere);
+
+    const popup = await extension.context.newPage();
+    await popup.goto(`chrome-extension://${extension.extensionId}/popup.html?tabId=${tabId}`);
+    const row = sites.locator(`tr[data-site="${site}"]`);
+    await expect(row).toHaveAttribute("data-state", expected === "undecided" ? "seen" : expected);
+    if (mode === "per_site") {
+      await expect(popup.locator("#site-decision")).toHaveAttribute("data-decision", expected);
+      await expect(popup.locator("#site-turn-off")).toBeVisible({ visible: protectedHere });
+      await expect(row.locator('[data-action="unprotect"]')).toHaveCount(protectedHere ? 1 : 0);
+    } else {
+      await expect(popup.locator("#site-control")).toBeVisible();
+      await expect(sites.locator(`tr[data-origin="${pauseOrigin}"]`)).toHaveCount(paused ? 1 : 0);
+      // Even if legacy aliases disagree, the switch and recovery action must
+      // follow the worker's top-level protectedHere, not the saved choice.
+      await popup.evaluate((response) => {
+        /* global renderSiteSection, renderRecoveryCard, renderRulesetPausedNote */
+        const legacy = { disabled: response.protectedHere, paused: response.protectedHere };
+        const site = { ...response.site, ...legacy, protectedHere: !response.protectedHere };
+        const data = { ...response, ...legacy, site };
+        renderSiteSection(data);
+        renderRecoveryCard(data);
+        renderRulesetPausedNote(data);
+      }, details);
+      await expect(popup.locator("#site-toggle")).toBeChecked({ checked: protectedHere });
+      await expect(popup.locator("#recovery")).toHaveAttribute(
+        "data-state",
+        paused ? "paused" : "help"
+      );
+    }
+    await expect(popup.locator("#rulesets-paused-note")).toHaveJSProperty("hidden", protectedHere);
+  });
+}
 
 test("per-site mode with no decisions renders guided empty sections and the recommended default", async ({
   extension,

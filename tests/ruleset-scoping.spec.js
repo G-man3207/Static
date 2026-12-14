@@ -776,6 +776,7 @@ base("build-firefox.js packages the new background scripts in order", () => {
   expect(scripts).toEqual([
     "lists.js",
     "signals.js",
+    "site_state.js",
     "site_signals.js",
     "site_dnr.js",
     "ua_profile.js",

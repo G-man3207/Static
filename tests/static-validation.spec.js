@@ -18,9 +18,15 @@ const urlFiltersFor = (filePath) => {
     .filter(Boolean);
 };
 
+const loadSiteState = (context = vm.createContext({ URL })) => {
+  vm.runInContext(readText("site_state.js"), context);
+  return context.__static_site_state__;
+};
+
 const loadServiceWorkerUtils = () => {
   const context = vm.createContext({ URL });
   vm.runInContext(readText("lists.js"), context);
+  loadSiteState(context);
   vm.runInContext(readText("service_worker_utils.js"), context);
   return context.__static_sw_utils__;
 };
@@ -239,6 +245,7 @@ const loadSiteSignals = ({ catalog = true } = {}) => {
   const context = vm.createContext({ URL });
   vm.runInContext(readText("lists.js"), context);
   if (catalog) vm.runInContext(readText("signals.js"), context);
+  loadSiteState(context);
   vm.runInContext(readText("site_signals.js"), context);
   return {
     catalog: catalog ? context.__static_signals__ : undefined,
@@ -504,18 +511,18 @@ test("content-script registrations load only switched-on page scripts", () => {
 });
 
 test("paused origins become port-free host patterns or keep the in-page pause", () => {
-  const utils = loadServiceWorkerUtils();
-  expect(utils.pausedOriginPattern("https://chatgpt.com")).toBe("https://chatgpt.com/*");
-  expect(utils.pausedOriginPattern("http://localhost:3000")).toBe("http://localhost/*");
-  expect(utils.pausedOriginPattern("https://bücher.example")).toBe(
+  const state = loadSiteState();
+  expect(state.pausedOriginPattern("https://chatgpt.com")).toBe("https://chatgpt.com/*");
+  expect(state.pausedOriginPattern("http://localhost:3000")).toBe("http://localhost/*");
+  expect(state.pausedOriginPattern("https://bücher.example")).toBe(
     "https://xn--bcher-kva.example/*"
   );
   for (const origin of ["http://[::1]:8080", "null", "garbage", "file:///tmp/a.html", ""]) {
-    expect(utils.pausedOriginPattern(origin), origin).toBeNull();
+    expect(state.pausedOriginPattern(origin), origin).toBeNull();
   }
 
   const [main, isolated] = plain(
-    utils.contentScriptRegistrationsFor({
+    loadServiceWorkerUtils().contentScriptRegistrationsFor({
       protection_mode: "always",
       disabled_origins: {
         "http://[::1]:8080": true,
@@ -531,19 +538,19 @@ test("paused origins become port-free host patterns or keep the in-page pause", 
 });
 
 test("pause lookups treat the host as the unit and unpatternable origins as exact keys", () => {
-  const utils = loadServiceWorkerUtils();
+  const state = loadSiteState();
   const paused = {
     "http://localhost:3000": true,
     "http://[::1]:8080": true,
     "https://resumed.example": false,
   };
-  expect(utils.isOriginPaused("http://localhost:5173", paused)).toBe(true);
-  expect(utils.isOriginPaused("https://localhost", paused)).toBe(false);
-  expect(utils.isOriginPaused("http://[::1]:8080", paused)).toBe(true);
-  expect(utils.isOriginPaused("http://[::1]:9090", paused)).toBe(false);
-  expect(utils.isOriginPaused("https://resumed.example", paused)).toBe(false);
-  expect(utils.isOriginPaused(null, paused)).toBe(false);
-  expect(plain(utils.pausedOriginsLike("http://localhost:8080", paused))).toEqual([
+  expect(state.isOriginPaused("http://localhost:5173", paused)).toBe(true);
+  expect(state.isOriginPaused("https://localhost", paused)).toBe(false);
+  expect(state.isOriginPaused("http://[::1]:8080", paused)).toBe(true);
+  expect(state.isOriginPaused("http://[::1]:9090", paused)).toBe(false);
+  expect(state.isOriginPaused("https://resumed.example", paused)).toBe(false);
+  expect(state.isOriginPaused(null, paused)).toBe(false);
+  expect(plain(state.pausedOriginsLike("http://localhost:8080", paused))).toEqual([
     "http://localhost:3000",
   ]);
 });
@@ -710,6 +717,7 @@ test("Firefox build strips unsupported DNR types and adds event-page scripts", (
     expect(fxManifest.background.scripts).toEqual([
       "lists.js",
       "signals.js",
+      "site_state.js",
       "site_signals.js",
       "site_dnr.js",
       "ua_profile.js",
@@ -3477,6 +3485,7 @@ test("service worker imports the shared modules in contract order", () => {
   expect(serviceWorkerImportScripts()).toEqual([
     "lists.js",
     "signals.js",
+    "site_state.js",
     "site_signals.js",
     "site_dnr.js",
     "ua_profile.js",
@@ -3492,6 +3501,7 @@ test("Firefox build lists the new background scripts in the same order", () => {
   expect(scripts).toEqual([
     "lists.js",
     "signals.js",
+    "site_state.js",
     "site_signals.js",
     "site_dnr.js",
     "ua_profile.js",

@@ -11,6 +11,8 @@
 // confirms are inline buttons, not window.confirm, so the page renders the same
 // in every browser context.
 
+const { normalizeDecisionState, normalizeProtectionMode, pausedOrigins } =
+  globalThis.__static_site_state__;
 const SEEN_LIMIT = 50;
 const CONFIRM_TIMEOUT_MS = 4000;
 const STORAGE_DEBOUNCE_MS = 150;
@@ -267,16 +269,18 @@ const isSiteEntry = (entry) =>
   typeof entry.site === "string" &&
   entry.site.trim().length > 0;
 
-const siteEntries = (value) => {
-  if (Array.isArray(value)) {
-    return value.filter(isSiteEntry).map((entry) => ({ ...entry, site: entry.site.trim() }));
-  }
-  if (value && typeof value === "object") {
-    return Object.entries(value)
-      .filter(([site, entry]) => !!site && !!entry && typeof entry === "object")
-      .map(([site, entry]) => ({ ...entry, site: site.trim() }));
-  }
-  return [];
+const siteEntries = (value, defaultState) => {
+  // Older payloads may supply a keyed map or omit the state within a group.
+  const rows = Array.isArray(value)
+    ? value
+    : Object.entries(value || {}).flatMap(([site, entry]) =>
+        entry && typeof entry === "object" ? [{ ...entry, site }] : []
+      );
+  return rows.filter(isSiteEntry).map((entry) => ({
+    ...entry,
+    site: entry.site.trim(),
+    state: normalizeDecisionState(entry.state ?? defaultState),
+  }));
 };
 
 const originList = (value) => {
@@ -284,9 +288,7 @@ const originList = (value) => {
     return value.filter((origin) => typeof origin === "string" && origin).sort();
   }
   if (value && typeof value === "object") {
-    return Object.keys(value)
-      .filter((origin) => !!value[origin])
-      .sort();
+    return pausedOrigins(value).sort();
   }
   return [];
 };
@@ -336,16 +338,22 @@ const readCaps = (caps) => {
 
 const normalizeOverview = (raw) => {
   const data = raw && typeof raw === "object" ? raw : EMPTY_OVERVIEW;
-  const protectedEntries = sortByTimestamp(dedupeBySite(siteEntries(data.protected)), "at");
-  const declinedEntries = sortByTimestamp(dedupeBySite(siteEntries(data.declined)), "at");
+  const entries = [
+    ...siteEntries(data.protected, "on"),
+    ...siteEntries(data.declined, "off"),
+    ...siteEntries(data.seen, "undecided"),
+  ];
+  const entriesFor = (state) => dedupeBySite(entries.filter((entry) => entry.state === state));
+  const protectedEntries = sortByTimestamp(entriesFor("on"), "at");
+  const declinedEntries = sortByTimestamp(entriesFor("off"), "at");
   const decided = new Set([...protectedEntries, ...declinedEntries].map((entry) => entry.site));
-  const seenEntries = sortByTimestamp(dedupeBySite(siteEntries(data.seen)), "lastSeen").filter(
+  const seenEntries = sortByTimestamp(entriesFor("undecided"), "lastSeen").filter(
     (entry) => !decided.has(entry.site)
   );
   return {
     caps: readCaps(data.caps),
     declined: declinedEntries,
-    mode: data.mode === "always" ? "always" : "per_site",
+    mode: normalizeProtectionMode(data.mode),
     paused: originList(data.paused),
     protected: protectedEntries,
     protectionError: data.protectionError,

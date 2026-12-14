@@ -87,6 +87,7 @@ buildZip(zipName, (stage) => {
   fxManifest.background.scripts = [
     "lists.js",
     "signals.js",
+    "site_state.js",
     "site_signals.js",
     "site_dnr.js",
     "ua_profile.js",

@@ -700,6 +700,20 @@ reassess.`
 
 ## Service worker contract
 
+### Shared site state (`site_state.js`)
+
+The worker, popup and sites page share `normalizeDecisionState`: only `on` and
+`off` are saved choices. A missing or unrecognized choice is `undecided` (shown
+under **Seen** for eligible sites with evidence). Switching modes preserves
+both the saved choice and any pause entries.
+
+The worker uses `siteStateFor` for the badge, tab details and persona. In
+`per_site` mode only an `on` decision protects the site. In `always` mode a
+matching pause turns protection off, regardless of the saved choice. A tab
+without a web origin is never protected. The popup reads the top-level
+`protectedHere` from `static_get_details` for current protection, not the
+saved choice, `paused` or the legacy `disabled` field.
+
 ### Content-script registrations (`service_worker_utils.js`)
 
 `contentScriptRegistrationsFor(settings)` keeps returning an array, with these
@@ -856,9 +870,9 @@ bounded `tab_seen` mirror as the fallback after a worker restart.
 
 ### DNR gating
 
-`site_dnr.js` (new, loaded by the service worker after `lists.js` / `signals.js` /
-`site_signals.js`) owns the declarativeNetRequest part of `per_site` mode. It is
-independent of the DOM, so the vm harness can drive it with mock extension APIs.
+`site_dnr.js` (loaded by the service worker after `site_signals.js`) owns the
+declarativeNetRequest part of `per_site` mode. It is independent of the DOM,
+so the vm harness can drive it with mock extension APIs.
 
 ```js
 globalThis.__static_site_dnr__ = {
@@ -1392,8 +1406,9 @@ others:
   dedupe, signal whitelisting, `seq` dedupe, the pagehide drain, no errors when
   page globals are missing, and the 40-install ceiling;
 - Firefox build: `background.scripts` includes `lists.js`, `signals.js`,
-  `site_signals.js`, `site_dnr.js`, `service_worker_utils.js`,
-  `service_worker.js`; new content scripts are present; rules JSON still JSON.
+  `site_state.js`, `site_signals.js`, `site_dnr.js`, `ua_profile.js`,
+  `service_worker_utils.js`, `service_worker.js`; new content scripts are
+  present; rules JSON still JSON.
 
 `tests/firefox-smoke.js`: opens `moz-extension://<uuid>/sites.html` from the
 extension page context, asserts the two mode radios render and are radio inputs,

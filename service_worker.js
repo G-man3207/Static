@@ -27,6 +27,7 @@ if (typeof importScripts === "function") {
   importScripts(
     "lists.js",
     "signals.js",
+    "site_state.js",
     "site_signals.js",
     "site_dnr.js",
     "ua_profile.js",
@@ -36,6 +37,15 @@ if (typeof importScripts === "function") {
 const CFG = globalThis.__static_config__;
 const SW_HELPERS = CFG.helpers;
 const H = SW_HELPERS;
+const {
+  decisionStateFor,
+  matchesPauseFor,
+  pausedOrigins,
+  pausedOriginsLike,
+  protectionModeFor,
+  siteDecisionsOn,
+  siteStateFor,
+} = globalThis.__static_site_state__;
 const SITE_SIGNALS = globalThis.__static_site_signals__;
 const SITE_DNR = globalThis.__static_site_dnr__;
 const { clientHintsFor, userAgentFor } = globalThis.__static_ua_profile__;
@@ -46,15 +56,11 @@ const {
   contentScriptRegistrationsFor,
   contentScriptsInSync,
   enforceCaps,
-  isOriginPaused,
-  pausedOriginsLike,
   ensurePlaybookWeek,
   latestPlaybookSnapshot,
   mergeCounts,
   personaDiagnosticsFor,
   playbookDriftForEntry,
-  protectionModeFor,
-  siteDecisionsOn,
   sumCounts,
   trimCountMap,
   trimLogOrigins,
@@ -85,50 +91,13 @@ const MAX_SEEN_IDS = 40;
 const MAX_TAB_SEEN_IDS = 10;
 const RUNTIME_SETTING_KEYS = new Set(["protection_mode", SITE_DECISIONS_KEY, "disabled_origins"]);
 
-const modeOf = (value) => (value === "always" ? "always" : DEFAULT_PROTECTION_MODE);
-
-const readProtectionMode = async () => {
-  const { protection_mode } = await chrome.storage.local.get({
-    protection_mode: DEFAULT_PROTECTION_MODE,
-  });
-  return modeOf(protection_mode);
-};
+const readProtectionMode = async () =>
+  protectionModeFor(await chrome.storage.local.get({ protection_mode: DEFAULT_PROTECTION_MODE }));
 
 const siteKeyForOrigin = (origin) => (origin ? H.siteKeyForOrigin(origin) || null : null);
 const siteKeyForUrl = (url) => (url ? H.siteKeyForUrl(url) || null : null);
 
-const siteDecisionFor = (siteKey, siteDecisions) => {
-  const entry = (siteDecisions || {})[siteKey];
-  if (!entry || typeof entry !== "object") return null;
-  if (entry.state !== "on" && entry.state !== "off") return null;
-  return entry;
-};
-
-const siteDecisionState = (siteKey, siteDecisions) => {
-  const entry = siteDecisionFor(siteKey, siteDecisions);
-  return entry ? entry.state : "undecided";
-};
-
-const pausedSiteKeys = (disabledOrigins) => {
-  const keys = new Set();
-  for (const [origin, paused] of Object.entries(disabledOrigins || {})) {
-    if (!paused) continue;
-    const siteKey = siteKeyForOrigin(origin);
-    if (siteKey) keys.add(siteKey);
-  }
-  return keys;
-};
-
-// Masking applies when the mode says so. Explicit pause entries only exist in
-// always mode; per-site decisions only exist in per-site mode.
-const isOriginMasked = (origin, settings) => {
-  if (!origin) return false;
-  if (protectionModeFor(settings) === "always") {
-    return !isOriginPaused(origin, settings.disabled_origins || {});
-  }
-  const siteKey = siteKeyForOrigin(origin);
-  return !!siteKey && siteDecisionState(siteKey, settings.site_decisions) === "on";
-};
+const pausedSiteKeys = (origins) => new Set(origins.map(siteKeyForOrigin).filter(Boolean));
 
 const sanitizeRulesetPrefs = (prefs) => {
   const source = prefs && typeof prefs === "object" ? prefs : {};
@@ -719,8 +688,7 @@ const ensureSiteHeaderRule = (siteKey, persona) => ensureHeaderRuleFor(siteKey, 
 
 const pausedHostnamesFrom = (disabledOrigins) => {
   const hosts = new Set();
-  for (const [origin, disabled] of Object.entries(disabledOrigins || {})) {
-    if (!disabled) continue;
+  for (const origin of pausedOrigins(disabledOrigins)) {
     try {
       const hostname = new URL(origin).hostname;
       if (hostname) hosts.add(hostname);
@@ -1046,17 +1014,6 @@ const PAUSE_ALLOW_KINDS = ["initiator", "frames"];
 const originPauseAllowRules = new Map(); // "<kind>:<hostname>" -> ruleId
 let pauseAllowNextRuleId = PAUSE_ALLOW_RULE_ID_BASE;
 
-const hostnameForPauseAllow = (origin) => {
-  try {
-    const hostname = new URL(origin).hostname;
-    if (!hostname) return null;
-    if (hostname === "localhost" || /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)) return null;
-    return hostname;
-  } catch {
-    return null;
-  }
-};
-
 const nextPauseAllowRuleId = (usedIds) => {
   const take = (id) => {
     if (usedIds.has(id)) return null;
@@ -1116,10 +1073,8 @@ const addDynamicRule = async (rule) => {
 
 const wantedPauseAllowKeys = (disabledOrigins) => {
   const wanted = new Set();
-  for (const [origin, disabled] of Object.entries(disabledOrigins || {})) {
-    if (!disabled) continue;
-    const hostname = hostnameForPauseAllow(origin);
-    if (!hostname) continue;
+  for (const hostname of pausedHostnamesFrom(disabledOrigins)) {
+    if (isBareHost(hostname)) continue;
     for (const kind of PAUSE_ALLOW_KINDS) wanted.add(`${kind}:${hostname}`);
   }
   return wanted;
@@ -1273,13 +1228,14 @@ const updateBadgeForTab = async (tabId, tabUrl) => {
     safeLog(err, "badge settings");
     return;
   }
-  const mode = protectionModeFor(settings);
-  const paused = isOriginPaused(origin, settings.disabled_origins || {});
-  const siteKey = siteKeyForOrigin(origin);
-  const decision = siteDecisionState(siteKey, settings.site_decisions);
+  const { decision, mode, protectedHere } = siteStateFor(
+    origin,
+    siteKeyForOrigin(origin),
+    settings
+  );
   const compat = compatEntryIsFresh((settings.compat_log || {})[origin]);
 
-  if (mode === "always" && paused) {
+  if (mode === "always" && !protectedHere) {
     pausedBadge(tabId);
     return;
   }
@@ -1302,7 +1258,6 @@ const updateBadgeForTab = async (tabId, tabUrl) => {
     return;
   }
 
-  const protectedHere = decision === "on";
   if (!protectedHere) {
     if (compat) {
       compatBadge(
@@ -2043,7 +1998,7 @@ const resolveTabOrigin = async (tabId) => {
   }
 };
 
-const siteRecommendationFor = (siteKey, stored) => {
+const siteRecommendationFor = (siteKey, stored, pausedKeys) => {
   const empty = {
     decision: "undecided",
     decisionAt: null,
@@ -2054,9 +2009,9 @@ const siteRecommendationFor = (siteKey, stored) => {
   };
   if (!siteKey) return empty;
   const raw = stored[evidenceStorageKey(siteKey)];
-  const decision = siteDecisionState(siteKey, stored.site_decisions);
+  const decision = decisionStateFor(siteKey, stored.site_decisions);
   const compat = compatHistoryForSites(stored.compat_log).get(siteKey) || null;
-  const pausedBefore = pausedSiteKeys(stored.disabled_origins).has(siteKey);
+  const pausedBefore = pausedKeys.has(siteKey);
   const summary = SITE_SIGNALS.evidenceSummaryFor(raw);
   const recommendation = summary
     ? SITE_SIGNALS.recommendationFor(raw, {
@@ -2070,7 +2025,7 @@ const siteRecommendationFor = (siteKey, stored) => {
         rulesetPrefs: sanitizeRulesetPrefs(stored.ruleset_prefs),
       })
     : null;
-  const entry = siteDecisionFor(siteKey, stored.site_decisions);
+  const entry = decision === "undecided" ? null : stored.site_decisions[siteKey];
   const seenSinceDecision =
     decision === "off" && entry && typeof entry.probesAt === "number" && summary
       ? Math.max(0, summary.probeTotal - entry.probesAt)
@@ -2089,17 +2044,15 @@ const siteRecommendationFor = (siteKey, stored) => {
   };
 };
 
-const sitesSummaryFor = (stored) => {
+const sitesSummaryFor = (stored, pausedKeys) => {
   const decisions = stored.site_decisions || {};
-  const pausedKeys = pausedSiteKeys(stored.disabled_origins);
   const summary = { off: 0, on: 0, paused: pausedKeys.size, seen: 0 };
-  for (const entry of Object.values(decisions)) {
-    if (!entry || typeof entry !== "object") continue;
-    if (entry.state === "on") summary.on += 1;
-    if (entry.state === "off") summary.off += 1;
+  for (const siteKey of Object.keys(decisions)) {
+    const decision = decisionStateFor(siteKey, decisions);
+    if (decision !== "undecided") summary[decision] += 1;
   }
   for (const siteKey of evidenceLastSeen.keys()) {
-    if (siteDecisionState(siteKey, decisions) === "undecided" && !pausedKeys.has(siteKey)) {
+    if (decisionStateFor(siteKey, decisions) === "undecided" && !pausedKeys.has(siteKey)) {
       summary.seen += 1;
     }
   }
@@ -2122,26 +2075,24 @@ const detailsResponseFor = async (tabId, stored, origin) => {
     stored.noise_enabled
   );
   const loggedOrigins = loggedOriginsFor(stored);
-  const mode = protectionModeFor(stored);
   const siteKey = siteKeyForOrigin(origin);
-  const paused = isOriginPaused(origin, stored.disabled_origins || {});
-  const decision = siteDecisionState(siteKey, stored.site_decisions);
-  const maskedHere = mode === "always" ? !paused : decision === "on";
+  const { decision, mode, paused, protectedHere } = siteStateFor(origin, siteKey, stored);
   const fingerprintMode = stored.fingerprint_mode === "mask" ? "mask" : "off";
   // The persona is keyed by the site in per-site mode so www.example.com and
   // example.com present one browser, and by the origin in always mode (today's
   // behavior).
   const personaScope = mode === "always" ? origin : siteKey;
   const fingerprintPersona =
-    maskedHere && personaScope ? await fingerprintPersonaFor(personaScope) : null;
-  if (maskedHere && personaScope && fingerprintPersona) {
+    protectedHere && personaScope ? await fingerprintPersonaFor(personaScope) : null;
+  if (protectedHere && personaScope && fingerprintPersona) {
     if (mode === "always") await ensureOriginHeaderRule(origin, fingerprintPersona);
     else await ensureSiteHeaderRule(siteKey, fingerprintPersona);
   } else if (personaScope && originHeaderRules.has(personaScope)) {
     await removeOriginHeaderRule(personaScope);
   }
 
-  const site = siteKey ? siteRecommendationFor(siteKey, stored) : null;
+  const pausedKeys = pausedSiteKeys(pausedOrigins(stored.disabled_origins));
+  const site = siteKey ? siteRecommendationFor(siteKey, stored, pausedKeys) : null;
   return {
     adaptiveCategories: adaptiveEntry ? adaptiveEntry.categories || {} : {},
     adaptiveDetected: !!adaptiveEntry,
@@ -2152,7 +2103,7 @@ const detailsResponseFor = async (tabId, stored, origin) => {
     diagnosticEvents: diagnosticEventCountFor(diagnosticEntry),
     diagnosticOrigins: Object.keys(stored.diagnostic_log).length,
     diagnosticsMode: stored.diagnostics_mode,
-    disabled: !maskedHere,
+    disabled: !protectedHere,
     drift: originProbeEntry ? playbookDriftForEntry(originProbeEntry) : null,
     fingerprintMode,
     fingerprintPersona,
@@ -2166,13 +2117,13 @@ const detailsResponseFor = async (tabId, stored, origin) => {
     originsLogged: loggedOrigins.size,
     paused,
     playbook: originProbeEntry ? latestPlaybookSnapshot(originProbeEntry) : null,
-    protectedHere: maskedHere,
+    protectedHere,
     protectionError: (await protectionRuntimeChain).error || null,
     replayDetected: !!(origin && stored.replay_log[origin]),
     replayMode: stored.replay_mode,
     researchLogging: !!stored.research_logging,
     rulesetPrefs: sanitizeRulesetPrefs(stored.ruleset_prefs),
-    rulesetsApply: maskedHere,
+    rulesetsApply: protectedHere,
     seen: await seenCountForTab(tabId),
     seenIds: await seenIdsForTab(tabId, 5),
     site: siteKey
@@ -2184,12 +2135,12 @@ const detailsResponseFor = async (tabId, stored, origin) => {
           },
           key: siteKey,
           paused,
-          protectedHere: maskedHere,
-          state: maskedHere ? "on" : decision === "off" ? "off" : "undecided",
+          protectedHere,
+          state: protectedHere ? "on" : decision === "off" ? "off" : "undecided",
         }
       : null,
     siteKey,
-    sitesSummary: sitesSummaryFor(stored),
+    sitesSummary: sitesSummaryFor(stored, pausedKeys),
     topIds: topIdsForTab(tabId, 5),
     total: sumTabTotal(tabId),
   };
@@ -2245,31 +2196,26 @@ const handleGetPersona = (_msg, sender, sendResponse) => {
       site_decisions: {},
     });
     const origin = rememberSenderOrigin(sender);
-    const mode = protectionModeFor(stored);
     const siteKey = siteKeyForOrigin(origin);
-    const maskedHere = isOriginMasked(origin, {
-      disabled_origins: stored.disabled_origins,
-      protection_mode: mode,
-      site_decisions: stored.site_decisions,
-    });
+    const { mode, protectedHere } = siteStateFor(origin, siteKey, stored);
     const scope = mode === "always" ? origin : siteKey;
     const fingerprintMode = stored.fingerprint_mode === "mask" ? "mask" : "off";
-    const fingerprintPersona = maskedHere && scope ? await fingerprintPersonaFor(scope) : null;
+    const fingerprintPersona = protectedHere && scope ? await fingerprintPersonaFor(scope) : null;
 
-    if (maskedHere && scope && fingerprintPersona) {
+    if (protectedHere && scope && fingerprintPersona) {
       if (mode === "always") await ensureOriginHeaderRule(scope, fingerprintPersona);
       else await ensureSiteHeaderRule(scope, fingerprintPersona);
     } else if (scope) {
       removeHeaderRuleIfPresent(scope);
     }
 
-    const ids = stored.noise_enabled && maskedHere && origin ? await personaFor(origin) : [];
+    const ids = stored.noise_enabled && protectedHere && origin ? await personaFor(origin) : [];
     const { probe_log = stored.probe_log || {} } = ids.length
       ? await chrome.storage.local.get({ probe_log: {} })
       : {};
     sendResponse({
       diagnosticsMode: stored.diagnostics_mode,
-      disabled: !maskedHere,
+      disabled: !protectedHere,
       fingerprintMode,
       fingerprintPersona,
       ids,
@@ -2387,14 +2333,10 @@ const handleSetSiteDecision = (msg, _sender, sendResponse) => {
     const decisions = await commitSiteDecision(siteKey, state, source);
     const result = await refreshProtectionRuntime(`site:${siteKey}:${state}`);
     await notifyProtectionChange();
-    const resolvedState = state === "clear" ? "undecided" : state;
+    const resolvedState = decisionStateFor(siteKey, decisions);
     sendResponse({
       decision: resolvedState,
-      mode: protectionModeFor({
-        protection_mode: (
-          await chrome.storage.local.get({ protection_mode: DEFAULT_PROTECTION_MODE })
-        ).protection_mode,
-      }),
+      mode: await readProtectionMode(),
       ...result,
       site: siteKey,
       siteDecisions: decisions,
@@ -2463,11 +2405,12 @@ const handleGetSitesOverview = (_msg, _sender, sendResponse) => {
     });
     const mode = protectionModeFor(stored);
     const prefs = sanitizeRulesetPrefs(stored.ruleset_prefs);
-    const pausedKeys = pausedSiteKeys(stored.disabled_origins);
+    const paused = pausedOrigins(stored.disabled_origins).sort();
+    const pausedKeys = pausedSiteKeys(paused);
     const decisions = stored.site_decisions || {};
 
     const rowFor = (siteKey, verdictState) => {
-      const data = siteRecommendationFor(siteKey, stored);
+      const data = siteRecommendationFor(siteKey, stored, pausedKeys);
       return {
         at: data.decisionAt,
         evidence: data.evidence,
@@ -2491,21 +2434,17 @@ const handleGetSitesOverview = (_msg, _sender, sendResponse) => {
       .map((siteKey) => rowFor(siteKey, "on"))
       .sort((a, b) => (b.at || 0) - (a.at || 0));
     const declinedRows = Object.keys(decisions)
-      .filter((siteKey) => siteDecisionState(siteKey, decisions) === "off")
+      .filter((siteKey) => decisionStateFor(siteKey, decisions) === "off")
       .map((siteKey) => rowFor(siteKey, "off"))
       .sort((a, b) => (b.at || 0) - (a.at || 0));
     const seenRows = Object.keys(evidenceFrom(stored))
       .filter(
         (siteKey) =>
-          siteDecisionState(siteKey, decisions) === "undecided" && !pausedKeys.has(siteKey)
+          decisionStateFor(siteKey, decisions) === "undecided" && !pausedKeys.has(siteKey)
       )
       .map((siteKey) => rowFor(siteKey, "seen"))
       .sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0))
       .slice(0, 50);
-    const paused = Object.entries(stored.disabled_origins || {})
-      .filter(([, active]) => active)
-      .map(([origin]) => origin)
-      .sort();
     sendResponse({
       caps: {
         evidence: MAX_EVIDENCE_SITES,
@@ -2536,7 +2475,7 @@ const handleClearSiteDecisions = (msg, _sender, sendResponse) => {
           [SITE_DECISIONS_KEY]: {},
         });
         const sites = [...evidenceLastSeen.keys()].filter(
-          (site) => siteDecisionState(site, site_decisions) === "undecided"
+          (site) => decisionStateFor(site, site_decisions) === "undecided"
         );
         await removeEvidence(sites, [TAB_SEEN_KEY]);
         return sites.length;
@@ -2721,25 +2660,13 @@ const handleSetSiteDisabled = (msg, _sender, sendResponse) => {
     await chrome.storage.local.set({ disabled_origins });
     if (disabled) await removeOriginHeaderRule(origin);
     const result = await refreshProtectionRuntime("always-pause");
-    // Notify tabs on this host (any port) so content scripts update immediately.
+    // Use the same scope when notifying tabs, even after the last pause was cleared.
+    const matchesPause = matchesPauseFor(origin);
     const tabs = await chrome.tabs.query({});
     await Promise.all(
       tabs.map((tab) => {
         if (tab.id == null) return null;
-        if (!isOriginPaused(origin, { [origin]: origin })) return null;
-        const tabOrigin = originFromUrl(tab.url);
-        if (
-          !isOriginPaused(
-            tabOrigin,
-            pausedOriginsLike(origin, disabled_origins).length
-              ? Object.fromEntries(
-                  pausedOriginsLike(origin, disabled_origins).map((key) => [key, true])
-                )
-              : { [origin]: true }
-          )
-        ) {
-          return null;
-        }
+        if (!matchesPause(originFromUrl(tab.url))) return null;
         return Promise.all([
           chrome.tabs
             .sendMessage(tab.id, { type: "static_disabled_update", disabled })
