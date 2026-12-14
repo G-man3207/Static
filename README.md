@@ -578,6 +578,14 @@ network lists. Use uBlock Origin, Privacy Badger, or both for that layer.
 for each ruleset. Nothing consumes it at runtime. It exists so maintainers and contributors can tell
 which blocklists are fresh.
 
+## Release packages
+
+With Node.js 20+ and the system `zip` command, run `node build-zip.js` for Chrome or
+`npm run build:firefox` for Firefox. Both builds replace the output ZIP rather than updating an
+old archive. Only the exact paths in `PACKAGE_FILES` in [build-zip.js](build-zip.js) are included.
+Add new extension files there, even under `icons/` or `rules/`. CI extracts both packages and
+checks their contents against the extension's runtime references and release documentation.
+
 ## Test
 
 Static has seven Playwright-backed test layers:

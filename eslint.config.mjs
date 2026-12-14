@@ -141,7 +141,7 @@ export default [
     },
   },
   {
-    files: ["build-firefox.js"],
+    files: ["build-firefox.js", "build-zip.js"],
     languageOptions: {
       ecmaVersion: "latest",
       sourceType: "commonjs",
