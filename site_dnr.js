@@ -285,26 +285,23 @@ globalThis.__static_site_dnr__ = (() => {
   const disableStaticRulesets = (dnr) =>
     updateEnabledRulesets(dnr, { disableRulesetIds: [...RULESET_IDS] }, "per_site");
 
-  // Replace the scoped dynamic rules in one call when possible.  Chrome can
-  // reject a combined remove+add when the result would exceed the per-update
-  // rule budget, so fall back to the equivalent remove-then-add pair.
-  const replaceScopedRules = async (dnr, removeRuleIds, addRules) => {
-    if (removeRuleIds.length === 0 && addRules.length === 0) return 0;
-    if (removeRuleIds.length === 0) {
-      await updateDynamicRules(dnr, { addRules }, "add scoped");
-      return addRules.length;
-    }
-    if (addRules.length === 0) {
-      await updateDynamicRules(dnr, { removeRuleIds }, "remove scoped");
-      return 0;
-    }
+  // A single updateDynamicRules call is atomic. Never retry a rejected
+  // replacement as two writes: the removal could succeed and the add fail.
+  const replaceScopedRules = async (dnr, removeRuleIds, addRules, prefs) => {
+    if (!removeRuleIds.length && !addRules.length) return;
     try {
-      await dnr.updateDynamicRules({ addRules, removeRuleIds });
-      return addRules.length;
-    } catch {
-      await updateDynamicRules(dnr, { removeRuleIds }, "remove scoped (fallback)");
-      await updateDynamicRules(dnr, { addRules }, "add scoped (fallback)");
-      return addRules.length;
+      await updateDynamicRules(dnr, { removeRuleIds, addRules }, "replace scoped");
+    } catch (err) {
+      // On the first protected site there may be no previous rules to keep.
+      // Use only the selected static lists until a scoped write succeeds.
+      if (!removeRuleIds.length) {
+        const enabled = await dnr.getEnabledRulesets();
+        if (!RULESET_IDS.some((id) => enabled.includes(id))) {
+          const enableRulesetIds = staticRulesetsFor(prefs);
+          await updateEnabledRulesets(dnr, { enableRulesetIds }, "per_site fallback");
+        }
+      }
+      throw err;
     }
   };
 
@@ -320,13 +317,12 @@ globalThis.__static_site_dnr__ = (() => {
   };
 
   const applyPerSite = async (dnr, prefs, sites) => {
-    // Build (and validate) the scoped rules before touching the static state: a
-    // bad ruleset must not leave the extension half switched over.
     const scopedRules = sites.length ? scopedRulesFor(await loadRulesets(prefs), sites) : [];
-    await disableStaticRulesets(dnr);
     const live = await readDynamicRules(dnr);
-    const scopedRulesCount = await replaceScopedRules(dnr, scopedIdsIn(live), scopedRules);
-    return { ok: true, staticRulesets: [], scopedRules: scopedRulesCount };
+    await replaceScopedRules(dnr, scopedIdsIn(live), scopedRules, prefs);
+    // Keep global coverage until the browser has accepted the scoped rules.
+    await disableStaticRulesets(dnr);
+    return { ok: true, staticRulesets: [], scopedRules: scopedRules.length };
   };
 
   const modeOf = (mode) => {
