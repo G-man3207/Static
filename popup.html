@@ -532,7 +532,12 @@
         font-size: 11px;
         padding: 2px 0;
         user-select: none;
-        outline: none;
+      }
+      details summary:focus-visible,
+      .switch input:focus-visible,
+      .switch input:focus-visible + .switch-bg {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
       }
       details[open] summary {
         margin-bottom: 6px;
@@ -552,6 +557,10 @@
         font-size: 12px;
         font-weight: 700;
         list-style: none;
+      }
+      .advanced-panel > summary:focus-visible {
+        /* The full-width summary meets both edges of the popup. */
+        outline-offset: -4px;
       }
       .advanced-panel > summary::-webkit-details-marker {
         display: none;
@@ -924,22 +933,21 @@
         position: relative;
         display: inline-block;
         width: 34px;
-        height: 20px;
+        height: 24px;
         flex-shrink: 0;
-        margin-top: 2px;
       }
       .switch input {
+        display: block;
+        width: 100%;
+        height: 100%;
+        margin: 0;
         opacity: 0;
-        width: 0;
-        height: 0;
+        cursor: pointer;
       }
       .switch-bg {
         position: absolute;
-        cursor: pointer;
-        top: 0;
-        left: 0;
-        right: 0;
-        bottom: 0;
+        inset: 2px 0;
+        pointer-events: none;
         background: #d0d0d0;
         border-radius: 20px;
         transition: background 0.15s;
@@ -961,6 +969,15 @@
       }
       .switch input:checked + .switch-bg:before {
         transform: translateX(14px);
+      }
+      @media (forced-colors: active) {
+        /* The system palette can make the track and thumb indistinguishable. */
+        .switch input {
+          opacity: 1;
+        }
+        .switch-bg {
+          display: none;
+        }
       }
       .log-link {
         display: flex;

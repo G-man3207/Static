@@ -497,6 +497,76 @@ test("the mode row switches to every-site protection and restores the legacy car
   await expect(popupAgain.locator("#recovery-action")).toHaveText("Pause this site and reload");
 });
 
+test("popup switches show keyboard focus on the track and have a 24px minimum target", async ({
+  extension,
+  server,
+}) => {
+  const page = await openFixturePage(extension, server);
+  const popup = await openPopupForTab(extension, await tabIdForPage(extension, page));
+  const tabToSwitch = async (id) => {
+    const input = popup.locator(`#${id}`);
+    const track = popup.locator(`#${id} + .switch-bg`);
+    await expect(track).toBeVisible();
+    await expect(track).toHaveCSS("outline-style", "none");
+    await popup.keyboard.press("Tab");
+    await expect(input).toBeFocused();
+    await expect(track).toHaveCSS("outline-style", "solid");
+    await expect(track).toHaveCSS("outline-width", "2px");
+    const { width, height } = await input.boundingBox();
+    expect(width).toBeGreaterThanOrEqual(24);
+    expect(height).toBeGreaterThanOrEqual(24);
+  };
+
+  await tabToSwitch("site-toggle");
+  await openMorePanel(popup);
+  for (const [help, toggle] of [
+    ["noise-help", "noise-toggle"],
+    ["diagnostics-help", "diagnostics-toggle"],
+    ["research-help", "research-logging-toggle"],
+  ]) {
+    await popup.locator(`#${help}`).focus();
+    await tabToSwitch(toggle);
+  }
+
+  const research = popup.locator("#research-logging-toggle");
+  await popup.keyboard.press("Space");
+  await expect(research).toBeChecked();
+
+  // System colors can erase the painted switch. Show focus on the native checkbox instead.
+  await popup.emulateMedia({ forcedColors: "active" });
+  await expect(research).toHaveCSS("opacity", "1");
+  await expect(research).toHaveCSS("outline-style", "solid");
+  await expect(popup.locator("#research-logging-toggle + .switch-bg")).toBeHidden();
+  await popup.emulateMedia({ forcedColors: "none" });
+
+  // The target extends past the painted track, including its top edge.
+  await popup.locator("#noise-toggle").click({ position: { x: 12, y: 1 } });
+  await expect(popup.locator("#noise-toggle")).toBeChecked();
+});
+
+test("popup disclosures show keyboard focus when collapsed and expanded", async ({
+  extension,
+  server,
+}) => {
+  const page = await openFixturePage(extension, server);
+  const popup = await openPopupForTab(extension, await tabIdForPage(extension, page));
+  await popup.locator("#recovery-action").focus();
+  const panels = popup.locator("details");
+  await expect(panels).toHaveCount(4);
+  for (const panel of await panels.all()) {
+    const summary = panel.locator(":scope > summary");
+    await popup.keyboard.press("Tab");
+    await expect(summary).toBeFocused();
+    await expect(summary).toHaveCSS("outline-style", "solid");
+    await expect(panel).toHaveJSProperty("open", false);
+    await popup.keyboard.press("Enter");
+    await expect(panel).toHaveJSProperty("open", true);
+    await expect(summary).toBeFocused();
+    await expect(summary).toHaveCSS("outline-style", "solid");
+    await expect(summary).toHaveCSS("outline-width", "2px");
+  }
+});
+
 test("onboarding dismisses in place and switches every-site protection on demand", async ({
   extension,
   server,
