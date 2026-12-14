@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- popup rendering and local control wiring are kept together */
+const { normalizeDecisionState, normalizeProtectionMode } = globalThis.__static_site_state__;
 const RULESET_META = [
   {
     id: "fingerprint_vendors",
@@ -192,17 +193,7 @@ const renderCumulative = (cumulative, visible) => {
     visible && cumulative > 0 ? `${fmt(cumulative)} probes blocked since install` : "";
 };
 
-const modeForDetails = (details) =>
-  details && details.mode === MODE_PER_SITE ? MODE_PER_SITE : MODE_ALWAYS;
-
-const protectedHereFor = (details) => {
-  if (!details) return false;
-  if (modeForDetails(details) !== MODE_PER_SITE) return true;
-  if (typeof details.protectedHere === "boolean") return details.protectedHere;
-  if (details.site && details.site.decision === "on") return true;
-  if (typeof details.disabled === "boolean") return !details.disabled;
-  return false;
-};
+const modeForDetails = (details) => normalizeProtectionMode(details?.mode);
 
 const modeForUi = (details) =>
   details && isHttpUrl(details.origin) ? modeForDetails(details) : MODE_ALWAYS;
@@ -211,17 +202,7 @@ const isPerSiteUnprotected = (details) =>
   !!details &&
   isHttpUrl(details.origin) &&
   modeForDetails(details) === MODE_PER_SITE &&
-  !protectedHereFor(details);
-
-const pausedHereFor = (details) =>
-  !!(details && (details.disabled || details.paused || (details.site && details.site.paused)));
-
-const decisionForSite = (site) => {
-  if (!site) return "undecided";
-  if (site.decision === "on") return "on";
-  if (site.decision === "off") return "off";
-  return "undecided";
-};
+  !details.protectedHere;
 
 const recommendationForSite = (site) => {
   const recommendation = site && site.recommendation;
@@ -428,7 +409,7 @@ const hideRecoveryCard = () => {
 };
 
 const renderAlwaysRecoveryCard = (resp) => {
-  if (resp.disabled) {
+  if (!resp.protectedHere) {
     showRecoveryCard({
       action: { origin: resp.origin, type: "resume" },
       actionText: "Turn protection back on",
@@ -465,7 +446,7 @@ const renderAlwaysRecoveryCard = (resp) => {
 };
 
 const renderPerSiteRecoveryCard = (resp) => {
-  if (!protectedHereFor(resp)) {
+  if (!resp.protectedHere) {
     hideRecoveryCard();
     return;
   }
@@ -756,7 +737,7 @@ const formatWebglProfile = (webgl) => {
 };
 
 const exposedProfileStateFor = (resp, poisoning, uaScrubbed) => {
-  if (resp && resp.disabled) {
+  if (resp && isHttpUrl(resp.origin) && !resp.protectedHere) {
     return {
       className: "profile-summary paused",
       label: "Paused here — browser defaults exposed",
@@ -813,14 +794,8 @@ const renderExposedProfile = async (resp) => {
   const note = document.getElementById("profile-note");
   box.innerHTML = "";
   try {
-    const paused = !!(resp && resp.disabled);
-    const poisoning = !!(
-      resp &&
-      resp.fingerprintMode === "mask" &&
-      resp.fingerprintPersona &&
-      !paused
-    );
-    const uaScrubbed = !!(resp && resp.fingerprintPersona && !paused);
+    const uaScrubbed = !!(resp?.protectedHere && resp.fingerprintPersona);
+    const poisoning = uaScrubbed && resp.fingerprintMode === "mask";
     const profile = poisoning
       ? profileFromPersona(resp.fingerprintPersona)
       : {
@@ -979,14 +954,11 @@ const renderRulesetPausedNote = (resp) => {
     note.textContent = "";
     return;
   }
-  if (modeForDetails(resp) === MODE_ALWAYS) {
-    note.textContent = "Static is paused on this site, so these lists don't apply to this site.";
-    note.hidden = !pausedHereFor(resp);
-    return;
-  }
+  note.hidden = resp.protectedHere;
   note.textContent =
-    "Static is off on this site, so these lists only apply to the sites you protect.";
-  note.hidden = protectedHereFor(resp);
+    modeForDetails(resp) === MODE_ALWAYS
+      ? "Static is paused on this site, so these lists don't apply to this site."
+      : "Static is off on this site, so these lists only apply to the sites you protect.";
 };
 
 const renderSiteSection = (resp) => {
@@ -1001,9 +973,9 @@ const renderSiteSection = (resp) => {
   section.hidden = !showSwitch;
   decisionSection.hidden = !showDecision;
   if (showSwitch) {
-    toggle.checked = !resp.disabled;
+    toggle.checked = resp.protectedHere;
     toggle.dataset.siteOrigin = resp.origin;
-    renderSiteStatus(!!resp.disabled);
+    renderSiteStatus(!resp.protectedHere);
   }
   if (showDecision) {
     renderSiteDecision(resp);
@@ -1170,7 +1142,7 @@ const renderSiteDecisionNote = (decision, site) => {
 
 const renderSiteDecision = (resp) => {
   const site = resp.site;
-  const decision = decisionForSite(site);
+  const decision = normalizeDecisionState(site.decision);
   const recommendation = recommendationForSite(site);
   currentSiteOrigin = typeof resp.origin === "string" ? resp.origin : "";
   document.getElementById("site-decision").dataset.decision = decision;

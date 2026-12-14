@@ -44,6 +44,7 @@ const PACKAGE_FILES = [
   "signals.js",
   "site_dnr.js",
   "site_signals.js",
+  "site_state.js",
   "sites.html",
   "sites.js",
   "ua_profile.js",

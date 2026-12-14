@@ -20,6 +20,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 - A rejected per-site network update no longer removes working vendor rules or
   reports success. Static warns when a saved change could not be applied and
   retries automatically ([#30](https://github.com/G-man3207/Static/issues/30)).
+- The popup now uses the worker's protection status for the current tab, even
+  when a saved site choice and an Every-site pause disagree. Non-web tabs are
+  no longer reported as protected ([#27](https://github.com/G-man3207/Static/issues/27)).
 
 ## [2.8.1] — 2026-11-13
 

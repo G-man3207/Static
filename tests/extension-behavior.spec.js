@@ -1766,7 +1766,12 @@ test("popup shows the browser's own profile without a web tab", async ({ extensi
     const tab = await chrome.tabs.getCurrent();
     return chrome.runtime.sendMessage({ tabId: tab.id, type: "static_get_details" });
   });
-  expect(details).toMatchObject({ fingerprintPersona: null, origin: null, siteKey: null });
+  expect(details).toMatchObject({
+    fingerprintPersona: null,
+    origin: null,
+    protectedHere: false,
+    siteKey: null,
+  });
   await expect(popupPage.locator("#profile-summary")).toHaveText("Browser-default profile exposed");
   await expect(popupPage.locator("#exposed-profile")).toContainText("User agent");
   await expect(popupPage.locator("#exposed-profile")).toContainText(

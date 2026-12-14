@@ -710,6 +710,7 @@ static/
 ├── manifest.json
 ├── lists.js                 # DOM pattern, site suffixes, and Noise persona config
 ├── signals.js               # fixed vendor / device / replay / compat catalog for the scout
+├── site_state.js            # shared site decisions, pause matching and active protection
 ├── site_signals.js          # recommendation engine: scoring, verdict matrix, reason copy
 ├── site_dnr.js              # site-scoped DNR rules and ruleset preferences
 ├── block_utils.js           # Shared MAIN/ISOLATED utility helpers
