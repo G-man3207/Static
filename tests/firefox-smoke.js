@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// tests/firefox-smoke.js — Selenium-based Firefox smoke test.
+// tests/firefox-smoke.js — Selenium feature tests for the Firefox package.
 //
-// Verifies the Firefox extension build loads without errors, content scripts
-// inject into real HTTP pages, and the background responds via the popup.
+// Exercise the default per-site scout, protection and Every-site pause on
+// loopback, then check the optional masks and the popup in the same profile.
 //
 // Run via:
 //   xvfb-run -a node tests/firefox-smoke.js [path-to-firefox-zip]
@@ -10,12 +10,23 @@
 // Requirements: geckodriver on PATH, Firefox installed, xvfb for headless.
 // The script builds the Firefox zip if no path is provided.
 
+const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
+const { once } = require("node:events");
+const os = require("node:os");
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
-const { execSync } = require("child_process");
+const { execFileSync } = require("child_process");
+const { hotjarFixtureFiles } = require("./helpers/hotjar-fixtures");
+const profile = require("./helpers/ua-profile");
+const addonId = require("../manifest.json").browser_specific_settings.gecko.id;
 
-const REPO_ROOT = path.resolve(__dirname, "..");
+const CHROME_TOKEN = `Chrome/${profile.uaFullVersion}`;
+const SITE = "chosen.test";
+const OTHER = "other.test";
+const VENDOR = "fixture.fpjs.io"; // fingerprint_vendors rule 1
+const TIMEOUT = 10_000;
 
 // --- Helpers ---
 
@@ -25,24 +36,7 @@ function log(msg) {
 }
 
 function fail(msg) {
-  console.error(`[firefox-smoke] FAIL: ${msg}`);
-  process.exit(1);
-}
-
-function buildFirefoxZip() {
-  log("Building Firefox zip…");
-  const zipPath = path.join(REPO_ROOT, "static-firefox-smoke.zip");
-  execSync(`node "${path.join(REPO_ROOT, "build-firefox.js")}" "${zipPath}"`, {
-    cwd: REPO_ROOT,
-    stdio: "pipe",
-  });
-  return zipPath;
-}
-
-function extractZip(zipPath) {
-  const tmpDir = fs.mkdtempSync(path.join(require("os").tmpdir(), "static-fxsmoke-"));
-  execSync(`unzip -q "${zipPath}" -d "${tmpDir}"`, { stdio: "pipe" });
-  return tmpDir;
+  throw new Error(msg);
 }
 
 /** Locate a Firefox binary on this system. */
@@ -58,111 +52,55 @@ function findFirefoxBinary() {
   }
   // Try PATH.
   try {
-    return execSync("which firefox", { encoding: "utf8" }).trim();
+    return execFileSync("which", ["firefox"], { encoding: "utf8" }).trim();
   } catch {
     return null;
   }
 }
 
-/** Spin up a minimal HTTP server returning a page that the extension's
- *  content scripts will match (<all_urls> = http/https/file/ftp).
- *  Returns { server, url }. */
-function startTestServer() {
-  return new Promise((resolve) => {
-    const server = http.createServer((_req, res) => {
+// Firefox resolves all three names to this server. Use distinct registrable
+// sites: a pause on a bare IP does not exercise the domain allow rules.
+async function startTestServer() {
+  const requests = new Map();
+  const server = http.createServer((req, res) => {
+    requests.set(req.url, req.headers);
+    res.setHeader("Cache-Control", "no-store");
+    if (req.url === "/") {
       res.writeHead(200, { "Content-Type": "text/html" });
-      res.end(
-        `<!DOCTYPE html><html><head><title>Smoke</title></head>` +
-          `<body><h1 id="target">Hello</h1></body></html>`
-      );
-    });
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
-      resolve({ server, url: `http://127.0.0.1:${port}/` });
-    });
-  });
-}
-
-/**
- * Scrape the real moz-extension:// UUID for a temporary add-on from the
- * about:debugging page.  Temporary addons get a random internal UUID —
- * it does NOT match the manifest's gecko.id.
- *
- * Uses getPageSource() + Node-side regex because about:debugging is a
- * privileged parent-process context where executeScript is forbidden.
- */
-async function scrapeExtensionUuid(driver, extensionName) {
-  await driver.get("about:debugging#/runtime/this-firefox");
-  // Wait for the extension list to populate.
-  await driver.sleep(4000);
-
-  // getPageSource works on privileged pages; executeScript does not.
-  const html = await driver.getPageSource();
-
-  // Find all moz-extension://UUID/ references in the page source.
-  const allUuids = new Set();
-  const re = /moz-extension:\/\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\//g;
-  let m;
-  while ((m = re.exec(html)) !== null) {
-    allUuids.add(m[1]);
-  }
-
-  if (allUuids.size === 0) {
-    log("WARNING: No moz-extension:// UUIDs found in about:debugging source");
-    return null;
-  }
-
-  // If there's only one extension installed, it's ours.
-  if (allUuids.size === 1) {
-    return [...allUuids][0];
-  }
-
-  // Multiple extensions — try to narrow by looking for the name near a UUID.
-  for (const uuid of allUuids) {
-    // Check if the extension name appears near this UUID in the HTML.
-    const idx = html.indexOf(uuid);
-    const surrounding = html.substring(Math.max(0, idx - 500), idx + 100);
-    if (surrounding.includes(extensionName)) {
-      return uuid;
+      res.end(`<!doctype html><title>Smoke</title><body>
+        <script src="http://${VENDOR}:${req.socket.localPort}/vendor.js"
+                onerror="document.body.dataset.vendor = 'error'"></script>`);
+    } else if (req.url === "/vendor.js") {
+      res.writeHead(200, { "Content-Type": "application/javascript" });
+      res.end("document.body.dataset.vendor = 'loaded';");
+    } else if (Object.hasOwn(hotjarFixtureFiles, req.url)) {
+      const type = req.url.endsWith(".js") ? "application/javascript" : "text/html";
+      res.writeHead(200, { "Content-Type": type });
+      res.end(hotjarFixtureFiles[req.url]);
+    } else {
+      res.writeHead(404).end();
     }
-  }
-
-  // Fallback: return the first UUID (likely ours since we just installed).
-  log("WARNING: Could not match UUID by name, returning first UUID found");
-  return [...allUuids][0];
+  });
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  return { server, requests, origin: (host) => `http://${host}:${address.port}` };
 }
 
-/**
- * Verify the extension background is alive by loading its popup page.
- * popup.js calls chrome.runtime.sendMessage internally — a dead background
- * (e.g. importScripts crash) surfaces as a popup that never renders content.
- */
 async function verifyPopup(driver, extUuid) {
-  log("Loading extension popup to verify background is alive…");
-  const popupUrl = `moz-extension://${extUuid}/popup.html`;
-  log(`Popup URL: ${popupUrl}`);
-  await driver.get(popupUrl);
-  await driver.sleep(3000);
-
-  const popupTitle = await driver.executeScript("return document.title");
-  const popupBody = await driver.executeScript(
-    "return document.body ? document.body.innerText.slice(0, 500) : ''"
+  await driver.get(`moz-extension://${extUuid}/popup.html`);
+  // The static popup shell already mentions blocked probes. Wait for the
+  // worker's actual mode to render, too.
+  await driver.wait(
+    () =>
+      driver.executeScript(`
+        return document.getElementById("mode-always").getAttribute("aria-pressed") === "true" &&
+          /probes blocked/i.test(document.body.innerText);
+      `),
+    TIMEOUT,
+    "Popup did not render Every-site mode and blocked probe status"
   );
-  log(`Popup title: "${popupTitle}"`);
-  log(`Popup body (first 200 chars): "${popupBody.slice(0, 200)}"`);
-
-  if (!popupBody || popupBody.trim().length < 5) {
-    fail("Popup body is empty — background may be dead (importScripts crash?)");
-  }
-  // popup.js fills the UI via chrome.runtime.sendMessage to the background.
-  // A dead event page still serves popup.html static shell but leaves counters empty.
-  if (!/probes blocked/i.test(popupBody)) {
-    fail(
-      "Popup did not render live status text — background messaging may have failed. " +
-        `Body: ${popupBody.slice(0, 200)}`
-    );
-  }
-  log("Popup rendered content — background is alive");
+  log("Popup rendered live protection status — OK");
 }
 
 /**
@@ -243,7 +181,7 @@ async function verifyContentScripts(driver) {
   log("Extension-scheme fetch probe blocked — OK");
 }
 
-function createFirefoxDriver() {
+function createFirefoxDriver(extUuid) {
   let webdriver;
   let firefox;
   try {
@@ -260,14 +198,18 @@ function createFirefoxDriver() {
   log(`Firefox binary: ${firefoxBinary}`);
 
   // Firefox 153+ restricts WebDriver navigation to http(s)/file/blob/about:blank
-  // unless system access is enabled. The about:debugging and moz-extension://
-  // checks below need it (see Mozilla bug 1579790). Firefox 159 dropped the
-  // --remote-allow-system-access argument and reads this variable instead, so
-  // set it before geckodriver spawns the browser (children inherit the env).
+  // unless system access is enabled (Mozilla bug 1579790). Firefox 159 dropped
+  // --remote-allow-system-access, so set the environment variable before
+  // geckodriver spawns Firefox to allow the moz-extension:// pages.
   process.env.MOZ_REMOTE_ALLOW_SYSTEM_ACCESS = "1";
 
   const options = new firefox.Options();
   options.setBinary(firefoxBinary);
+  // Pin this add-on's internal URL in the temporary profile. Never guess which
+  // moz-extension:// entry in about:debugging belongs to the package under test.
+  options.setPreference("extensions.webextensions.uuids", JSON.stringify({ [addonId]: extUuid }));
+  options.setPreference("network.dns.localDomains", [SITE, OTHER, VENDOR].join(","));
+  options.setPreference("network.proxy.type", 0);
   // Extensions are unreliable in Firefox headless — CI wraps with xvfb-run.
   options.setPreference("extensions.autoDisableScopes", 0);
   options.setPreference("extensions.enabledScopes", 15);
@@ -285,153 +227,210 @@ function createFirefoxDriver() {
     .build();
 }
 
-/**
- * Seed `protection_mode: "always"`.
- *
- * Per-site protection is the default and only masks sites the user opted in
- * for, so the full-stack assertions below only run in `always` mode.  chrome.*
- * is not exposed to ordinary web pages; it is exposed to extension pages, so
- * load the sites page first, assert it renders the two mode radios, and set the
- * storage key from there (and let the background pick it up) before navigating
- * to the test page.
- */
-async function seedProtectionMode(driver, extUuid) {
-  const sitesUrl = `moz-extension://${extUuid}/sites.html`;
-  log(`Opening sites page to seed protection mode: ${sitesUrl}`);
-  await driver.get(sitesUrl);
-  await driver.sleep(2000);
-
-  const modes = await driver.executeScript(`
-    const perSite = document.getElementById("mode-per-site");
-    const always = document.getElementById("mode-always");
-    const isRadio = (el) =>
-      !!el && (el.type === "radio" || !!el.querySelector('input[type="radio"]'));
-    return {
-      always: !!always,
-      alwaysRadio: isRadio(always),
-      perSite: !!perSite,
-      perSiteRadio: isRadio(perSite),
-    };
-  `);
-  log(`Sites page mode radios: ${JSON.stringify(modes)}`);
-  if (!modes || !modes.perSite || !modes.always) {
-    fail("Sites page did not render both mode controls (#mode-per-site / #mode-always)");
+// Send the same messages as the sites page and popup. The reply comes after
+// the worker has applied both the content scripts and the network rules.
+async function send(driver, type, fields = {}) {
+  const reply = await driver.executeScript("return browser.runtime.sendMessage(arguments[0])", {
+    type,
+    ...fields,
+  });
+  if (type === "static_get_sites_overview") {
+    assert.equal(reply.protectionError, null);
+  } else {
+    assert.equal(reply?.ok, true, `${type} failed: ${JSON.stringify(reply)}`);
   }
-  if (!modes.perSiteRadio || !modes.alwaysRadio) {
-    fail("Sites page mode controls are not radio inputs (#mode-per-site / #mode-always)");
-  }
-  log("Sites page rendered both mode radios — OK");
+  return reply;
+}
 
-  // Callback form on purpose: executeScript is synchronous, so returning a
-  // promise would not be awaited by every driver version.  Poll a page global
-  // instead.
-  await driver.executeScript(`
-    window.__staticSmokeModeSet = false;
-    chrome.storage.local.set({ protection_mode: "always" }, () => {
-      window.__staticSmokeModeSet = true;
-    });
+// Read inside the page, not through WebDriver's native navigator wrappers.
+function pageIdentity(driver) {
+  return driver.executeScript(`
+    const script = document.createElement("script");
+    script.textContent = "window.__identity = {ua: navigator.userAgent, vendor: navigator.vendor}";
+    document.documentElement.appendChild(script);
+    script.remove();
+    return window.__identity;
   `);
-  await driver.wait(
-    async () =>
-      (await driver.executeScript("return window.__staticSmokeModeSet === true")) === true,
-    5000,
-    "protection_mode was not persisted"
+}
+
+async function visit(driver, fixture, host, blockVendor) {
+  const origin = fixture.origin(host);
+  // Test independent top-level visits. A navigation directly from a paused
+  // page can itself match Firefox's initiator-scoped allow rule.
+  await driver.get("about:blank");
+  fixture.requests.clear();
+  await driver.get(origin);
+  assert.equal(await driver.getTitle(), "Smoke");
+  const headers = fixture.requests.get("/");
+  assert.equal(headers?.host, new URL(origin).host);
+
+  // A script error alone could be a DNS or server failure. Require the exact
+  // same script to execute and reach loopback on the unprotected visits.
+  const vendor = fixture.requests.get("/vendor.js");
+  if (blockVendor) assert.equal(vendor, undefined, `${host}: vendor reached the server`);
+  else {
+    assert.equal(
+      vendor?.host,
+      new URL(fixture.origin(VENDOR)).host,
+      `${host}: vendor did not reach the server`
+    );
+  }
+  const result = await driver.executeScript("return document.body.dataset.vendor");
+  assert.equal(result, blockVendor ? "error" : "loaded", `${host}: vendor script`);
+  log(
+    `${host}: vendor ${blockVendor ? "blocked" : "allowed"}, User-Agent ${headers["user-agent"]}, Sec-CH-UA ${headers["sec-ch-ua"] || "absent"}`
   );
+  return headers;
+}
 
+async function checkProtected(driver, fixture, host, { perSite = false } = {}) {
+  const headers = await visit(driver, fixture, host, true);
+  const ua = headers["user-agent"];
+  assert.ok(ua.includes(CHROME_TOKEN), `Unexpected User-Agent: ${ua}`);
+  assert.equal(
+    headers["sec-ch-ua"],
+    profile.brands.map(({ brand, version }) => `"${brand}";v="${version}"`).join(", ")
+  );
+  assert.equal(headers["sec-ch-ua-mobile"], "?0");
+  assert.equal(headers["sec-ch-ua-full-version"], `"${profile.uaFullVersion}"`);
+  // In Every-site mode the first navigation can use a global profile until
+  // the bridge requests the origin's own persona. Per-site rules are ready
+  // before navigation and must agree exactly with the page once configured.
   await driver.wait(
     async () => {
-      const mode = await driver.executeScript(`
-        window.__staticSmokeStoredMode = window.__staticSmokeStoredMode || null;
-        chrome.storage.local.get({ protection_mode: null }, (value) => {
-          window.__staticSmokeStoredMode = value.protection_mode;
-        });
-        return window.__staticSmokeStoredMode;
-      `);
-      return mode === "always";
+      const page = await pageIdentity(driver);
+      return perSite ? page.ua === ua : page.ua.includes(CHROME_TOKEN);
     },
-    5000,
-    "protection_mode did not read back as always"
+    TIMEOUT,
+    `${host}: navigator.userAgent did not match the protected profile`
+  );
+}
+
+async function checkNative(driver, fixture, host, nativeUA) {
+  const headers = await visit(driver, fixture, host, false);
+  assert.equal(headers["user-agent"], nativeUA, `${host}: native User-Agent`);
+  assert.equal((await pageIdentity(driver)).ua, nativeUA, `${host}: native navigator`);
+  assert.deepEqual(
+    Object.keys(headers).filter((key) => key.startsWith("sec-ch-ua")),
+    []
+  );
+}
+
+async function verifyOptionalMasks(driver, origin) {
+  await driver.get(`${origin}/hotjar-replay.html`);
+  await driver.wait(
+    async () => (await pageIdentity(driver)).vendor === "Google Inc.",
+    TIMEOUT,
+    "Fingerprint mask did not replace Firefox's native navigator.vendor"
+  );
+  const input = await driver.findElement({ id: "secret" });
+  const value = "firefox@example.com";
+  await input.sendKeys(value);
+  const observed = await driver.executeScript(`return {
+    app: window.__hotjarAppValues.at(-1),
+    replay: window.__hotjarReplayRecords.at(-1).value,
+  }`);
+  assert.deepEqual(observed, { app: value, replay: "redacted@example.invalid" });
+  log("Device mask applied; only the replay listener saw redacted input — OK");
+}
+
+async function verifyProtection(driver, fixture, extUuid, nativeUA) {
+  await driver.get(`moz-extension://${extUuid}/sites.html`);
+  const sitesTab = await driver.getWindowHandle();
+  const initial = await send(driver, "static_get_sites_overview");
+  assert.equal(initial.mode, "per_site", "Fresh installs must default to per-site");
+  assert.deepEqual(initial.protected, []);
+  await driver.wait(
+    () =>
+      driver.executeScript(`
+        return !!document.querySelector('#mode-per-site[type="radio"]:checked') &&
+          !!document.querySelector('#mode-always[type="radio"]:not(:checked)');
+      `),
+    TIMEOUT,
+    "Sites page did not render both mode radios with per-site selected"
   );
 
-  // Give the background worker a moment to observe the storage change and
-  // sync content scripts / DNR before the test page navigates.
-  await driver.sleep(1000);
-  log("protection_mode = always seeded — OK");
+  await driver.switchTo().newWindow("tab");
+  const pageTab = await driver.getWindowHandle();
+  await checkNative(driver, fixture, SITE, nativeUA);
+  await driver.switchTo().window(sitesTab);
+  await driver.wait(
+    async () => {
+      const { seen } = await send(driver, "static_get_sites_overview");
+      return seen.some(
+        (row) => row.site === SITE && row.evidence?.vendorKeys.includes("fingerprintjs")
+      );
+    },
+    TIMEOUT,
+    `Scout did not observe the allowed FingerprintJS fixture on ${SITE}`
+  );
+  log("Default scout recorded the vendor without blocking it — OK");
+
+  log("Protecting one site; the other must remain undecided…");
+  await send(driver, "static_set_site_decision", { site: SITE, state: "on" });
+  await driver.switchTo().window(pageTab);
+  await checkProtected(driver, fixture, SITE, { perSite: true });
+  await checkNative(driver, fixture, OTHER, nativeUA);
+
+  await driver.switchTo().window(sitesTab);
+  log("Switching to Every-site protection…");
+  await send(driver, "static_set_protection_mode", { mode: "always" });
+  await driver.switchTo().window(pageTab);
+  await checkProtected(driver, fixture, OTHER);
+  await verifyContentScripts(driver);
+
+  await driver.switchTo().window(sitesTab);
+  const origin = fixture.origin(OTHER);
+  log(`Pausing ${origin}; ${SITE} must stay protected…`);
+  await send(driver, "static_set_site_disabled", { origin, disabled: true });
+  await driver.switchTo().window(pageTab);
+  await checkNative(driver, fixture, OTHER, nativeUA);
+  await checkProtected(driver, fixture, SITE);
+
+  await driver.switchTo().window(sitesTab);
+  log(`Resuming ${origin}…`);
+  await send(driver, "static_set_site_disabled", { origin, disabled: false });
+  await driver.switchTo().window(pageTab);
+  await checkProtected(driver, fixture, OTHER);
+
+  await driver.switchTo().window(sitesTab);
+  await send(driver, "static_set_fingerprint", { mode: "mask" });
+  await send(driver, "static_set_replay", { mode: "mask" });
+  await driver.switchTo().window(pageTab);
+  await verifyOptionalMasks(driver, origin);
+  await verifyPopup(driver, extUuid);
 }
 
-async function runSmokeSession(driver, extDir) {
-  log("Installing extension as temporary add-on…");
-  await driver.installAddon(extDir, true);
-
-  // Temporary addons get a random UUID — not the manifest gecko.id.
-  log("Discovering extension UUID from about:debugging…");
-  const extUuid = await scrapeExtensionUuid(driver, "Static");
-  if (!extUuid) {
-    fail("Could not find extension UUID in about:debugging. Extension may not have loaded.");
-  }
-  log(`Extension UUID: ${extUuid}`);
-
-  // Per-site protection is the default; this smoke test covers the full stack,
-  // so opt into `always` before it navigates to the test page.
-  await seedProtectionMode(driver, extUuid);
-
-  const testServer = await startTestServer();
-  log(`Test server at ${testServer.url}`);
-
+async function runSession(zipPath) {
+  const extUuid = randomUUID();
+  const driver = await createFirefoxDriver(extUuid);
+  let fixture;
   try {
-    log("Navigating to HTTP test page (content script injection)…");
-    await driver.get(testServer.url);
-    await driver.sleep(2000);
-
-    const pageTitle = await driver.getTitle();
-    if (pageTitle !== "Smoke") {
-      fail(`Expected page title "Smoke" after content script injection, got "${pageTitle}"`);
-    }
-    log("Page survived navigation — OK");
-
-    await verifyContentScripts(driver);
-    await verifyPopup(driver, extUuid);
-    log("\nAll smoke checks passed.");
+    const nativeUA = await driver.executeScript("return navigator.userAgent");
+    log("Installing extension as temporary add-on…");
+    assert.equal(await driver.installAddon(zipPath, true), addonId);
+    fixture = await startTestServer();
+    await verifyProtection(driver, fixture, extUuid, nativeUA);
+    log("All Firefox feature checks passed.");
   } finally {
-    testServer.server.close();
+    fixture?.server.close();
+    await driver.quit();
   }
 }
-
-// --- Main ---
 
 async function main() {
-  const zipPath = process.argv[2] || buildFirefoxZip();
-  if (!fs.existsSync(zipPath)) {
-    fail(`Zip not found: ${zipPath}`);
-  }
-
-  const extDir = extractZip(zipPath);
-  log(`Extension dir: ${extDir}`);
-
-  const driver = await createFirefoxDriver();
-  let failures = 0;
-
+  if (process.argv[2]) return runSession(process.argv[2]);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "static-fxsmoke-"));
   try {
-    await runSmokeSession(driver, extDir);
-  } catch (e) {
-    failures++;
-    console.error(e);
+    const zipPath = path.join(tmpDir, "firefox.zip");
+    execFileSync(process.execPath, [path.join(__dirname, "../build-firefox.js"), zipPath]);
+    await runSession(zipPath);
   } finally {
-    await driver.quit();
-    fs.rmSync(extDir, { recursive: true, force: true });
-    if (!process.argv[2]) {
-      try {
-        fs.unlinkSync(zipPath);
-      } catch {}
-    }
-  }
-
-  if (failures > 0) {
-    fail(`${failures} assertion(s) failed`);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
 
 main().catch((e) => {
   console.error(e);
-  process.exit(1);
+  process.exitCode = 1;
 });

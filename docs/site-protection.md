@@ -1410,10 +1410,14 @@ others:
   `service_worker_utils.js`, `service_worker.js`; new content scripts are
   present; rules JSON still JSON.
 
-`tests/firefox-smoke.js`: opens `moz-extension://<uuid>/sites.html` from the
-extension page context, asserts the two mode radios render and are radio inputs,
-seeds `protection_mode: "always"` there, reads it back, then keeps the existing
-full-stack assertions.
+`tests/firefox-smoke.js` installs the packaged add-on in a fresh Firefox profile
+and checks the sites page defaults to per-site mode. A local vendor script runs
+on an undecided page and appears in scout evidence. After a decision via the
+worker, only the protected site blocks that script and gets the synthetic
+User-Agent and Client Hints. The test then switches to Every-site mode, pauses
+one site, checks the other stays protected, and resumes. It checks both the page
+and the requests reaching the loopback server, then exercises device masking,
+replay redaction and the popup.
 
 ## Documentation
 

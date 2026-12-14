@@ -1,8 +1,7 @@
 name: Validate
 
-# Syntactic checks for extension config plus Playwright coverage for MV3 browser
-# behavior. Runs on pull requests and pushes to main for early feedback, and
-# again when a new version tag is pushed.
+# Extension config checks and browser E2E tests in Firefox and Chromium.
+# Runs on pull requests, pushes to main and new version tags.
 
 on:
   pull_request:
@@ -106,13 +105,13 @@ jobs:
       # ── Firefox validation ────────────────────────────────────────────
       - name: Build Firefox package and run web-ext lint
         run: |
-          node build-firefox.js static-firefox-ci.zip
+          node build-firefox.js "$RUNNER_TEMP/static-firefox-ci.zip"
           TMP_DIR="$(mktemp -d)"
-          unzip -q static-firefox-ci.zip -d "$TMP_DIR"
+          unzip -q "$RUNNER_TEMP/static-firefox-ci.zip" -d "$TMP_DIR"
           npx web-ext lint --source-dir "$TMP_DIR"
-          rm -rf "$TMP_DIR" static-firefox-ci.zip
+          rm -rf "$TMP_DIR"
 
-      - name: Install Firefox and geckodriver for smoke test
+      - name: Install Firefox and geckodriver
         run: |
           wget -q "https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US" -O /tmp/firefox.tar.xz
           sudo tar xJf /tmp/firefox.tar.xz -C /opt/
@@ -120,8 +119,9 @@ jobs:
           wget -q "https://github.com/mozilla/geckodriver/releases/download/v${GECKO_VERSION}/geckodriver-v${GECKO_VERSION}-linux64.tar.gz" -O /tmp/geckodriver.tar.gz
           sudo tar -xzf /tmp/geckodriver.tar.gz -C /usr/local/bin/
 
-      - name: Firefox smoke test
-        run: xvfb-run -a node tests/firefox-smoke.js
+      - name: Firefox feature E2E tests (Selenium)
+        timeout-minutes: 5
+        run: npm run test:firefox -- "$RUNNER_TEMP/static-firefox-ci.zip"
 
       # ── Chromium e2e ──────────────────────────────────────────────────
       - name: Install Playwright Chromium

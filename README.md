@@ -668,13 +668,20 @@ Run real-site smoke tests (requires internet):
 npm run test:real-sites:xvfb
 ```
 
-Run the Firefox smoke test:
+Run the Firefox feature tests on Linux with Firefox, geckodriver, Xvfb and `zip` installed:
 
 ```bash
 npm run test:firefox
 ```
 
-Run the full CI-style local check on Linux:
+Selenium installs the Firefox package in a fresh profile. Two test sites and a vendor
+hostname resolve to a local HTTP server. The tests check scout evidence, per-site
+protection, Every-site pause and resume, User-Agent and Client Hints, device masking,
+replay redaction and the popup. To test an existing package as CI does, run
+`npm run test:firefox -- path/to/package.zip`. Missing prerequisites or failed checks
+fail the run; no Firefox checks are skipped.
+
+Run formatting, strict lint, static validation and Chromium tests on Linux (Firefox runs separately):
 
 ```bash
 npm run check
