@@ -436,7 +436,9 @@ The probe log viewer ranks origins by **Severity** first, then shows a **Probe b
 - **Changed**: the origin changed how it checks for extensions.
 - **High drift**: multiple signals shifted at once, such as new probe vectors plus path strategy or ID dictionary changes.
 
-Expanding an origin shows the concrete ranking reasons. Adaptive reason tokens such as `dom_observer`, `listener.keydown`, or `navigator.deviceMemory` include a local explanation of what browser surface was observed. They only appear while Research logging is on. The popup also shows a compact warning when the active site has recent `Changed` or `High drift` behavior.
+To expand or collapse an origin's details, click its row or use **Tab** to focus the origin and press **Enter** or **Space**. The details show the ranking reasons and probe counts for each extension ID.
+
+Adaptive reason tokens such as `dom_observer`, `listener.keydown`, or `navigator.deviceMemory` include a local explanation of what browser surface was observed. They only appear while Research logging is on. The popup also shows a compact warning when the active site has recent `Changed` or `High drift` behavior.
 
 This is an early-warning system, not attribution. It means "this origin changed how it checks for extensions," not necessarily "this origin adapted to Static."
 

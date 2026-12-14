@@ -508,9 +508,7 @@ const buildOriginDetail = (entry, drift, severity, rank) => {
   if (adaptive) box.appendChild(adaptive);
   const diagnostics = buildDiagnosticDetail(entry.__diagnostics);
   if (diagnostics) box.appendChild(diagnostics);
-  const ids = buildIdList(entry);
-  ids.classList.add("open");
-  box.appendChild(ids);
+  box.appendChild(buildIdList(entry));
   return box;
 };
 
@@ -661,15 +659,17 @@ const appendRankedEntryRow = (tbody, rankedEntry, index) => {
 
   const tr = document.createElement("tr");
   tr.className = "origin-row";
-  const caret = '<span class="caret">›</span> ';
   tr.innerHTML =
     `<td class='num rank-cell'>${fmt(rank)}</td>` +
-    `<td>${caret}${origin.replace(/</g, "&lt;")}</td>` +
+    `<td><button type='button' class='origin-toggle' aria-expanded='false'>` +
+    `<span class='caret' aria-hidden='true'>›</span> </button></td>` +
     `<td class='severity-cell'></td>` +
     `<td class='num'>${fmt(unique)}</td>` +
     `<td class='num'>${fmt(total)}</td>` +
     `<td class='drift-cell'></td>` +
     `<td>${fmtDate(entry.lastUpdated)}</td>`;
+  const toggle = tr.querySelector("button");
+  toggle.append(origin);
   tr.querySelector(".severity-cell").appendChild(buildSeverityPill(severity));
   const driftCell = tr.querySelector(".drift-cell");
   driftCell.appendChild(buildDriftPill(drift));
@@ -679,18 +679,21 @@ const appendRankedEntryRow = (tbody, rankedEntry, index) => {
 
   const detailTr = document.createElement("tr");
   detailTr.className = "detail-row";
+  detailTr.id = `origin-detail-${rank}`;
+  detailTr.hidden = true;
+  toggle.setAttribute("aria-controls", detailTr.id);
   const detailTd = document.createElement("td");
   detailTd.colSpan = 7;
   detailTr.appendChild(detailTd);
   tbody.appendChild(detailTr);
 
+  // Native button activation (Enter/Space) bubbles here, as do clicks elsewhere on the row.
   tr.addEventListener("click", () => {
     if (!detailTd.firstChild) {
       detailTd.appendChild(buildOriginDetail(entry, drift, severity, rank));
     }
-    const list = detailTd.firstChild;
-    const open = list.classList.toggle("open");
-    tr.classList.toggle("open", open);
+    detailTr.hidden = !detailTr.hidden;
+    toggle.setAttribute("aria-expanded", String(!detailTr.hidden));
   });
 };
 
