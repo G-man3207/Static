@@ -796,6 +796,66 @@ test("extension runtime code stays local-only", () => {
   }
 });
 
+const localStorageKey = (source, { key, computed }) => {
+  if (key.type === "Literal") return key.value;
+  if (!computed) return key.name;
+  // Resolve [SITE_DECISIONS_KEY] and similar keys at the write site.
+  const reference = source.getScope(key).references.find((ref) => ref.identifier === key);
+  const definition = reference?.resolved?.defs[0];
+  return definition?.parent?.kind === "const" ? definition.node.init?.value : undefined;
+};
+
+const localStorageWrites = (filePath) => {
+  const code = readText(filePath);
+  if (!code.includes("storage")) return [];
+  const { Linter } = require("eslint");
+  const keys = [];
+  const collect = {
+    create: ({ sourceCode }) => ({
+      CallExpression(node) {
+        const callee = sourceCode.getText(node.callee).replace(/\s/g, "");
+        if (callee !== "chrome.storage.local.set" && callee !== "browser.storage.local.set") return;
+
+        // Don't silently skip a new write shape that the inventory can't check.
+        const where = `${filePath}:${node.loc.start.line} storage.local.set`;
+        const payload = node.arguments[0];
+        expect(payload.type, where).toBe("ObjectExpression");
+        for (const property of payload.properties) {
+          expect(property.type, where).toBe("Property");
+          const key = localStorageKey(sourceCode, property);
+          expect(typeof key, `${where}: ${sourceCode.getText(property.key)}`).toBe("string");
+          keys.push(key);
+        }
+      },
+    }),
+  };
+  /** @type {import("eslint").Linter.Config} */
+  const config = {
+    plugins: { inventory: { rules: { collect } } },
+    rules: { "inventory/collect": "error" },
+  };
+  const messages = new Linter().verify(code, config, { allowInlineConfig: false });
+  expect(messages, filePath).toEqual([]);
+  return keys;
+};
+
+test("PRIVACY.md inventories exactly the keys written to local storage", () => {
+  const files = new Set([
+    ...collectManifestFiles(readJson("manifest.json")),
+    ...collectExtensionPageFiles(),
+  ]);
+  const scripts = [...files].filter((file) => file.endsWith(".js"));
+  const written = new Set(scripts.flatMap(localStorageWrites));
+  expect(written.size).toBeGreaterThan(0);
+  const inventory = readText("PRIVACY.md")
+    .split("## What Static stores locally\n")[1]
+    ?.split("\n## ")[0];
+  expect(inventory, "Missing local storage inventory in PRIVACY.md").toBeTruthy();
+  // Only count named inventory entries, not incidental mentions elsewhere in the policy.
+  const documented = Array.from(inventory.matchAll(/^- \*\*.+?\*\* \(`([^`]+)`\)/gm), (m) => m[1]);
+  expect(documented.sort()).toEqual([...written].sort());
+});
+
 test("service worker probe-log caps enforce local privacy bounds", () => {
   const { enforceCaps } = loadServiceWorkerUtils();
   const probeLog = {};
