@@ -29,9 +29,9 @@ globalThis.__static_site_dnr__ = (() => {
   // for the initiatorDomains array carried by every scoped rule.
   const MAX_SCOPED_SITES = 250;
 
-  // Parsed rules/*.json, cached after the first successful load.  Cleared when
-  // a load fails so the next apply() retries instead of caching a rejection.
-  let rulesetsPromise = null;
+  // One promise per packaged list, including in-flight loads. Only a failed
+  // list needs to be retried on the next apply().
+  const rulesetLoads = new Map();
   // apply() calls run one at a time: a mode / pref / site change can arrive
   // while another is in flight, and interleaved updateDynamicRules() calls
   // would leave rules from both settings behind.
@@ -126,16 +126,6 @@ globalThis.__static_site_dnr__ = (() => {
     rules.forEach((rule, index) => validateRule(rulesetId, rule, index, seenIds));
   };
 
-  // True when this context can read the packaged rule JSON at all.  In a real
-  // extension worker both APIs exist; the check only keeps `always` usable in
-  // harnesses that mock chrome.declarativeNetRequest alone.
-  const canLoadRulesets = () => {
-    const runtime = globalThis.chrome && globalThis.chrome.runtime;
-    return (
-      typeof globalThis.fetch === "function" && !!runtime && typeof runtime.getURL === "function"
-    );
-  };
-
   const fetchRuleset = async (rulesetId) => {
     const url = rulesetUrl(rulesetId);
     if (typeof globalThis.fetch !== "function") {
@@ -166,17 +156,46 @@ globalThis.__static_site_dnr__ = (() => {
     return rules;
   };
 
-  const loadRulesets = () => {
-    if (rulesetsPromise) return rulesetsPromise;
-    rulesetsPromise = Promise.all(RULESET_IDS.map((rulesetId) => fetchRuleset(rulesetId)))
-      .then((loaded) =>
-        Object.fromEntries(RULESET_IDS.map((rulesetId, index) => [rulesetId, loaded[index]]))
-      )
-      .catch((err) => {
-        rulesetsPromise = null;
-        throw asError(err, "load rulesets");
+  // Session storage survives idle worker teardown but not an extension reload
+  // or update. Cache only the packaged data, never site-scoped copies. A miss,
+  // malformed entry or unavailable storage falls back to the packaged file.
+  const readRuleset = async (rulesetId) => {
+    const session = globalThis.chrome?.storage?.session;
+    if (!session) return fetchRuleset(rulesetId);
+    const key = `rules/${rulesetId}.json`;
+    try {
+      const cached = (await session.get(key))[key];
+      if (cached) {
+        validateRuleset(rulesetId, cached);
+        return cached;
+      }
+    } catch {
+      // A bad cache entry is not a ruleset load failure.
+    }
+    const rules = await fetchRuleset(rulesetId);
+    try {
+      await session.set({ [key]: rules });
+    } catch {
+      // The in-worker cache still works if session storage is full.
+    }
+    return rules;
+  };
+
+  const loadRuleset = (rulesetId) => {
+    if (!rulesetLoads.has(rulesetId)) {
+      const load = readRuleset(rulesetId).catch((err) => {
+        rulesetLoads.delete(rulesetId);
+        throw asError(err, "load ruleset");
       });
-    return rulesetsPromise;
+      rulesetLoads.set(rulesetId, load);
+    }
+    return rulesetLoads.get(rulesetId);
+  };
+
+  const loadRulesets = async (prefs) => {
+    const ids = prefs ? staticRulesetsFor(prefs) : RULESET_IDS;
+    const loaded = await Promise.all(ids.map(loadRuleset));
+    return Object.fromEntries(ids.map((id, index) => [id, loaded[index]]));
   };
 
   // The pure rule builder: one scoped copy of every rule in the given rulesets.
@@ -215,17 +234,6 @@ globalThis.__static_site_dnr__ = (() => {
       });
     });
     return rules;
-  };
-
-  const rulesetsForEnabledPrefs = (rulesets, prefs) => {
-    const enabled = {};
-    for (const rulesetId of staticRulesetsFor(prefs)) {
-      if (!rulesets || !Array.isArray(rulesets[rulesetId])) {
-        throw new Error(`Static DNR gating: ruleset "${rulesetId}" is not loaded`);
-      }
-      enabled[rulesetId] = rulesets[rulesetId];
-    }
-    return enabled;
   };
 
   const scopedIdsIn = (rules) =>
@@ -311,10 +319,10 @@ globalThis.__static_site_dnr__ = (() => {
     return { ok: true, staticRulesets: wanted, scopedRules: 0 };
   };
 
-  const applyPerSite = async (dnr, prefs, sites, rulesets) => {
+  const applyPerSite = async (dnr, prefs, sites) => {
     // Build (and validate) the scoped rules before touching the static state: a
     // bad ruleset must not leave the extension half switched over.
-    const scopedRules = scopedRulesFor(rulesetsForEnabledPrefs(rulesets, prefs), sites);
+    const scopedRules = sites.length ? scopedRulesFor(await loadRulesets(prefs), sites) : [];
     await disableStaticRulesets(dnr);
     const live = await readDynamicRules(dnr);
     const scopedRulesCount = await replaceScopedRules(dnr, scopedIdsIn(live), scopedRules);
@@ -332,13 +340,8 @@ globalThis.__static_site_dnr__ = (() => {
     const mode = modeOf(settings.mode);
     const prefs = normalizePrefs(settings.prefs);
     const dnr = dnrApi();
-    // Both real modes read the rulesets first: always does not use their
-    // contents, but a broken ruleset must fail the same way instead of
-    // half-applying.  A harness with no runtime/fetch can still drive always.
-    if (mode === "always" && !canLoadRulesets()) return applyAlways(dnr, prefs);
-    const rulesets = await loadRulesets();
     if (mode === "always") return applyAlways(dnr, prefs);
-    return applyPerSite(dnr, prefs, normalizeSites(settings.sites), rulesets);
+    return applyPerSite(dnr, prefs, normalizeSites(settings.sites));
   };
 
   const apply = (options) => {

@@ -141,6 +141,7 @@ const createHarness = (options = {}) => {
     declarativeNetRequest: dnr.api,
     runtime: { getURL: (file) => `chrome-extension://static-test/${file}` },
   };
+  if (options.session) chrome.storage = { session: options.session };
   const context = vm.createContext({
     chrome,
     console,
@@ -442,13 +443,10 @@ base("a failed ruleset load rejects apply and leaves the previous state untouche
   expect(scopedIdsOf(harness.dnr.state)).toEqual(
     RULES.fingerprint_vendors.map((rule) => 50000 + rule.id)
   );
-  // The failed attempt fetched both files; the retry fetched both again.
-  expect(harness.fetchCalls).toHaveLength(4);
-  expect(harness.fetchCalls.map((call) => call.init)).toEqual([
-    { cache: "no-store" },
-    { cache: "no-store" },
-    { cache: "no-store" },
-    { cache: "no-store" },
+  // Only the enabled file was attempted and then retried.
+  expect(harness.fetchCalls.map(({ url }) => rulesetIdFromUrl(url))).toEqual([
+    "fingerprint_vendors",
+    "fingerprint_vendors",
   ]);
 });
 
@@ -607,6 +605,57 @@ base("currentScopedRuleIds reads only the scoped id range", async () => {
   expect(await harness.siteDnr.currentScopedRuleIds()).toEqual([50001, 51002]);
 });
 
+base("only sites with enabled lists need rule JSON", async () => {
+  const { siteDnr, fetchCalls } = createHarness();
+  await siteDnr.apply(applyOptions({ mode: "always" }));
+  await siteDnr.apply(applyOptions({ sites: ["  "] }));
+  await siteDnr.apply(applyOptions({ prefs: { fingerprint_vendors: false } }));
+  expect(fetchCalls).toEqual([]);
+
+  await siteDnr.apply(applyOptions());
+  await siteDnr.apply(applyOptions({ mode: "always" }));
+  await siteDnr.apply(applyOptions({ sites: ["other.test"] }));
+  expect(fetchCalls.map(({ url }) => rulesetIdFromUrl(url))).toEqual(["fingerprint_vendors"]);
+  await siteDnr.apply(applyOptions({ prefs: { captcha_vendors: true } }));
+  expect(fetchCalls.map(({ url }) => rulesetIdFromUrl(url))).toEqual(RULESET_IDS);
+});
+
+base("idle restarts reuse validated session rules, never a previous set of sites", async () => {
+  const cache = {};
+  const session = {
+    get: async (key) => ({ [key]: cache[key] }),
+    async set(items) {
+      Object.assign(cache, clone(items));
+    },
+  };
+  const first = createHarness({ session });
+  await first.siteDnr.apply(applyOptions());
+  expect(first.fetchCalls).toHaveLength(1);
+  expect(Object.values(cache)).toEqual([RULES.fingerprint_vendors]);
+
+  const wake = createHarness({ session });
+  await wake.siteDnr.apply(applyOptions({ sites: ["other.test"] }));
+  expect(wake.fetchCalls).toEqual([]);
+  expect(scopedRulesOf(wake.dnr.state)[0].condition.initiatorDomains).toEqual(["other.test"]);
+
+  cache[Object.keys(cache)[0]] = [{ id: "invalid" }];
+  const repair = createHarness({ session });
+  await repair.siteDnr.apply(applyOptions());
+  expect(repair.fetchCalls).toHaveLength(1);
+  expect(Object.values(cache)).toEqual([RULES.fingerprint_vendors]);
+});
+
+base("session storage errors do not prevent loading and reusing a list", async () => {
+  const unavailable = async () => {
+    throw new Error("session unavailable");
+  };
+  const harness = createHarness({ session: { get: unavailable, set: unavailable } });
+  await harness.siteDnr.apply(applyOptions());
+  const result = await harness.siteDnr.apply(applyOptions());
+  expect(result.scopedRules).toBe(RULE_COUNTS.fingerprint_vendors);
+  expect(harness.fetchCalls).toHaveLength(1);
+});
+
 base("loadRulesets caches successful loads", async () => {
   const harness = createHarness();
   const first = await harness.siteDnr.loadRulesets();
@@ -620,7 +669,7 @@ base("loadRulesets caches successful loads", async () => {
   for (const call of harness.fetchCalls) expect(call.init).toEqual({ cache: "no-store" });
 
   const second = await harness.siteDnr.loadRulesets();
-  expect(second).toBe(first);
+  for (const id of RULESET_IDS) expect(second[id]).toBe(first[id]);
   expect(harness.fetchCalls).toHaveLength(2);
 });
 
@@ -638,7 +687,11 @@ base("loadRulesets retries after a failed load", async () => {
 
   fail = false;
   const loaded = await harness.siteDnr.loadRulesets();
-  expect(harness.fetchCalls).toHaveLength(4);
+  // The successful sibling stays cached while the failed file is retried.
+  expect(harness.fetchCalls.map(({ url }) => rulesetIdFromUrl(url))).toEqual([
+    ...RULESET_IDS,
+    "fingerprint_vendors",
+  ]);
   expect(Object.keys(loaded)).toEqual(RULESET_IDS);
   expect(loaded.captcha_vendors).toHaveLength(RULE_COUNTS.captcha_vendors);
 });
