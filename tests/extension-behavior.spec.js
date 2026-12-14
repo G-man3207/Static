@@ -3752,6 +3752,8 @@ test("per-site disable stops fingerprint masking", async ({ extension, server })
     chrome.storage.local.set({ fingerprint_mode: "mask" })
   );
   const page = await extension.context.newPage();
+  // Playwright's emulated page UA can differ from the service worker's.
+  const nativeUserAgent = await page.evaluate(() => navigator.userAgent);
   await page.goto(server.url("/blank.html"));
   // Let the bridge finish its startup config first; a late reply to its
   // first request would otherwise undo the pause below.
@@ -3770,7 +3772,7 @@ test("per-site disable stops fingerprint masking", async ({ extension, server })
 
   // When disabled, native values should be returned, not the masked personas
   expect(["Win32", "MacIntel", "Linux x86_64"]).toContain(result.platform);
-  expect(result.userAgent).toBe(await extension.serviceWorker.evaluate(() => navigator.userAgent));
+  expect(result.userAgent).toBe(nativeUserAgent);
 });
 
 test("Clear log removes probe state and Noise identity while preserving preferences", async ({

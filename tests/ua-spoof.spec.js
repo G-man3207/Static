@@ -22,10 +22,10 @@ test("default settings hide the user agent from page scripts and Client Hints", 
 <script>window.__earlyUa = navigator.userAgent;</script>`,
   });
   const page = await extension.context.newPage();
+  const native = await page.evaluate(() => navigator.userAgent);
   await page.goto(server.url("/blank.html"));
   await page.waitForTimeout(300);
 
-  const native = await extension.serviceWorker.evaluate(() => navigator.userAgent);
   const seen = await page.evaluate(async () => {
     const high =
       navigator.userAgentData && navigator.userAgentData.getHighEntropyValues
