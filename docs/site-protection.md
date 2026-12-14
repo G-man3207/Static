@@ -109,7 +109,8 @@ they are one pause entry today.
 
 ## Storage schema
 
-All keys are `chrome.storage.local`. Existing keys are untouched.
+The settings and evidence keys below use `chrome.storage.local`. The optional
+[session cache](#dnr-gating) contains only packaged vendor lists.
 
 | Key                      | Default               | Shape / caps                                                                                                                                                                                                                                                   |
 | ------------------------ | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -847,8 +848,7 @@ bounded `tab_seen` mirror as the fallback after a worker restart.
 
 `site_dnr.js` (new, loaded by the service worker after `lists.js` / `signals.js` /
 `site_signals.js`) owns the declarativeNetRequest part of `per_site` mode. It is
-pure data + `chrome.declarativeNetRequest`, so the vm harness can drive it with a
-mock.
+independent of the DOM, so the vm harness can drive it with mock extension APIs.
 
 ```js
 globalThis.__static_site_dnr__ = {
@@ -858,7 +858,7 @@ globalThis.__static_site_dnr__ = {
   isScopedRuleId(id),
   ruleIdFor(rulesetIndex, staticRuleId),
   staticRulesetsFor(prefs),     // ids whose pref is on, sorted
-  loadRulesets(),               // fetch + validate + cache rules/<id>.json; retries after failure
+  loadRulesets(prefs),          // load enabled lists (all if prefs omitted); retry failed loads
   scopedRulesFor(rulesets, sites), // -> dynamic DNR rules (no side effects)
   apply({ mode, prefs, sites }),// -> { ok, staticRulesets, scopedRules }; serialized
   capturePrefs(defaults),      // getEnabledRulesets() -> prefs; never throws
@@ -870,9 +870,8 @@ Behavior:
 
 - `mode === "always"`: `updateEnabledRulesets` enables exactly the preferred
   static rulesets and disables the other (today's behavior), then removes every
-  scoped dynamic rule (`id >= 50000`). Both modes still load the ruleset JSON
-  first, so a broken ruleset fails the same way instead of half-applying; a
-  harness with no `chrome.runtime`/`fetch` may drive `always` without loading.
+  scoped dynamic rule (`id >= 50000`). The browser manages the static lists by
+  ID, so the worker does not need to read their JSON.
 - `mode === "per_site"`: disable both static rulesets, then write dynamic rules
   derived from the enabled prefs. Each scoped copy is the static rule's `action`
   and `condition` untouched (including Firefox-stripped `resourceTypes`), plus
@@ -881,6 +880,14 @@ Behavior:
   fingerprint, 1 = CAPTCHA). Sites are lowercased, trimmed, deduped, sorted and
   capped at 250; an empty set removes the scoped rules and leaves the static
   rulesets disabled. Rule priority is copied from the file (`?? 1`).
+- Only the enabled lists needed to build scoped rules are read and validated,
+  before changing DNR state. No protected sites means no JSON reads. A worker
+  shares each list's load promise across reconciles and retries failed loads.
+  When available, `chrome.storage.session` caches just the packaged JSON under
+  `rules/<id>.json` across idle restarts. The worker validates cached lists and
+  falls back to the packaged file on a miss or error. Site keys and scoped
+  rules are never cached there. Reloading or updating the extension clears the
+  session cache.
 - Chrome's dynamic-rule limits are not a concern: both files together are 98
   rules (82 fingerprint + 16 CAPTCHA), so there is at most one scoped copy of each
   — 98 dynamic rules — beside the header/pause ranges. IDs stay within
