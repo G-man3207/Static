@@ -235,6 +235,10 @@ When the recommendation includes "defences off" notes, the popup lists them unde
 **Review the controls behind this**. It opens **More** and jumps to the relevant control (Device
 signal poisoning, Replay poisoning, or the network lists).
 
+In the popup, use **Tab** or **Shift+Tab** to move between controls. A focus ring highlights the
+current switch or disclosure. Press **Space** to toggle a switch, or **Enter** or **Space** to
+expand or collapse **More** and its diagnostic sections.
+
 ### The sites page
 
 The popup footer links to a sites page (formerly the disabled-sites page) that manages decisions and
