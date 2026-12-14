@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- fingerprint masking tests are easier to maintain in one file */
-const { expect, test } = require("./helpers/extension-fixture");
+const { expect, hasWebGL, test } = require("./helpers/fingerprint-fixture");
 const { enableFingerprintMask } = require("./helpers/extension");
 
 const ALLOWED_PLATFORMS = new Set(["Linux x86_64", "MacIntel", "Win32"]);
@@ -64,47 +64,32 @@ const collectFingerprint = (page) =>
     const gl = glCanvas.getContext("webgl");
     const debugInfo = gl && gl.getExtension("WEBGL_debug_renderer_info");
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const highEntropy =
-      navigator.userAgentData && navigator.userAgentData.getHighEntropyValues
-        ? await navigator.userAgentData.getHighEntropyValues([
-            "architecture",
-            "bitness",
-            "model",
-            "platform",
-            "platformVersion",
-            "wow64",
-          ])
-        : null;
-    const uaDataReflect =
-      navigator.userAgentData && navigator.userAgentData.getHighEntropyValues
-        ? (() => {
-            try {
-              return {
-                brands: Reflect.get(navigator.userAgentData, "brands", {}),
-                platform: Reflect.get(navigator.userAgentData, "platform", {}),
-              };
-            } catch (error) {
-              return { error: `${error.name}: ${error.message}` };
-            }
-          })()
-        : null;
-    const storage =
-      navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null;
+    const highEntropy = await navigator.userAgentData.getHighEntropyValues([
+      "architecture",
+      "bitness",
+      "model",
+      "platform",
+      "platformVersion",
+      "wow64",
+    ]);
+    const uaDataReflect = {
+      brands: Reflect.get(navigator.userAgentData, "brands", {}),
+      platform: Reflect.get(navigator.userAgentData, "platform", {}),
+    };
+    const storage = await navigator.storage.estimate();
 
     return {
       appVersion: navigator.appVersion,
       canvas: {
         pixel: Array.from(ctx.getImageData(0, 0, 1, 1).data),
       },
-      connection: navigator.connection
-        ? {
-            downlink: navigator.connection.downlink,
-            effectiveType: navigator.connection.effectiveType,
-            rtt: navigator.connection.rtt,
-            saveData: navigator.connection.saveData,
-            type: navigator.connection.type,
-          }
-        : null,
+      connection: {
+        downlink: navigator.connection.downlink,
+        effectiveType: navigator.connection.effectiveType,
+        rtt: navigator.connection.rtt,
+        saveData: navigator.connection.saveData,
+        type: navigator.connection.type,
+      },
       deviceMemory: navigator.deviceMemory,
       devicePixelRatio,
       hardwareConcurrency: navigator.hardwareConcurrency,
@@ -126,12 +111,10 @@ const collectFingerprint = (page) =>
       timeZone,
       timezoneOffset: new Date("2026-04-24T12:00:00Z").getTimezoneOffset(),
       timezoneOffsetExpected: offsetFor(new Date("2026-04-24T12:00:00Z"), timeZone),
-      uaData: navigator.userAgentData
-        ? {
-            mobile: navigator.userAgentData.mobile,
-            platform: navigator.userAgentData.platform,
-          }
-        : null,
+      uaData: {
+        mobile: navigator.userAgentData.mobile,
+        platform: navigator.userAgentData.platform,
+      },
       uaDataReflect,
       userAgent: navigator.userAgent,
       vendor: navigator.vendor,
@@ -149,7 +132,7 @@ const collectFingerprint = (page) =>
     };
   });
 
-const expectMaskedFingerprint = (fingerprint) => {
+const expectMaskedFingerprint = (fingerprint, webglSupported) => {
   expect(ALLOWED_PLATFORMS.has(fingerprint.platform)).toBe(true);
   expect(fingerprint.userAgent).toContain(OS_SEGMENT_BY_PLATFORM[fingerprint.platform]);
   expect(fingerprint.appVersion).toContain(OS_SEGMENT_BY_PLATFORM[fingerprint.platform]);
@@ -173,27 +156,21 @@ const expectMaskedFingerprint = (fingerprint) => {
   expect(ALLOWED_TIMEZONES.has(fingerprint.timeZone)).toBe(true);
   expect(fingerprint.timezoneOffset).toBe(fingerprint.timezoneOffsetExpected);
 
-  if (fingerprint.uaData) {
-    expect(fingerprint.uaData.mobile).toBe(false);
-    expect(fingerprint.uaData.platform).toBe(fingerprint.highEntropy.platform);
-    expect(fingerprint.uaDataReflect.error).toBeUndefined();
-    expect(Array.isArray(fingerprint.uaDataReflect.brands)).toBe(true);
-    expect(fingerprint.uaDataReflect.platform).toBe(fingerprint.uaData.platform);
-    expect(fingerprint.highEntropy.bitness).toBe("64");
-    expect(fingerprint.highEntropy.model).toBe("");
-    expect(fingerprint.highEntropy.wow64).toBe(false);
-  }
-  if (fingerprint.connection) {
-    expect(fingerprint.connection.effectiveType).toBe("4g");
-    expect(fingerprint.connection.saveData).toBe(false);
-  }
-  if (fingerprint.storage) {
-    expect([64, 128, 256].map((gb) => gb * 1024 * 1024 * 1024)).toContain(
-      fingerprint.storage.quota
-    );
-    expect(fingerprint.storage.usage).toBe(0);
-  }
-  if (fingerprint.webgl) {
+  expect(fingerprint.uaData.mobile).toBe(false);
+  expect(fingerprint.uaData.platform).toBe(fingerprint.highEntropy.platform);
+  expect(Array.isArray(fingerprint.uaDataReflect.brands)).toBe(true);
+  expect(fingerprint.uaDataReflect.platform).toBe(fingerprint.uaData.platform);
+  expect(fingerprint.highEntropy.bitness).toBe("64");
+  expect(fingerprint.highEntropy.model).toBe("");
+  expect(fingerprint.highEntropy.wow64).toBe(false);
+
+  expect(fingerprint.connection.effectiveType).toBe("4g");
+  expect(fingerprint.connection.saveData).toBe(false);
+  expect([64, 128, 256].map((gb) => gb * 1024 * 1024 * 1024)).toContain(fingerprint.storage.quota);
+  expect(fingerprint.storage.usage).toBe(0);
+
+  expect(fingerprint.webgl !== null).toBe(webglSupported);
+  if (webglSupported) {
     expect(fingerprint.webgl.vendor).toContain("Google Inc.");
     expect(fingerprint.webgl.unmaskedVendor).toContain("Google Inc.");
     expect(fingerprint.webgl.renderer).toContain("ANGLE");
@@ -211,45 +188,31 @@ const collectExplicitIntlTimeZones = (page) =>
 
 const collectUaDataSurface = (page) =>
   page.evaluate(() => {
-    if (!navigator.userAgentData) return null;
     const firstUaData = navigator.userAgentData;
     const secondUaData = navigator.userAgentData;
     const highEntropyMethod = firstUaData.getHighEntropyValues;
     const toJsonMethod = firstUaData.toJSON;
     return {
-      highEntropySource:
-        typeof highEntropyMethod === "function"
-          ? Function.prototype.toString.call(highEntropyMethod)
-          : null,
+      highEntropySource: Function.prototype.toString.call(highEntropyMethod),
       highEntropyStable:
-        typeof highEntropyMethod === "function"
-          ? highEntropyMethod === firstUaData.getHighEntropyValues &&
-            highEntropyMethod === secondUaData.getHighEntropyValues
-          : null,
-      toJsonSource:
-        typeof toJsonMethod === "function" ? Function.prototype.toString.call(toJsonMethod) : null,
-      toJsonStable:
-        typeof toJsonMethod === "function"
-          ? toJsonMethod === firstUaData.toJSON && toJsonMethod === secondUaData.toJSON
-          : null,
+        highEntropyMethod === firstUaData.getHighEntropyValues &&
+        highEntropyMethod === secondUaData.getHighEntropyValues,
+      toJsonSource: Function.prototype.toString.call(toJsonMethod),
+      toJsonStable: toJsonMethod === firstUaData.toJSON && toJsonMethod === secondUaData.toJSON,
       userAgentDataStable: firstUaData === secondUaData,
     };
   });
 
 const expectMaskedUaDataSurface = (surface) => {
-  if (!surface) return;
   expect(surface.userAgentDataStable).toBe(true);
   expect(surface.highEntropyStable).toBe(true);
   expect(surface.highEntropySource).toContain("[native code]");
-  if (surface.toJsonStable !== null) {
-    expect(surface.toJsonStable).toBe(true);
-    expect(surface.toJsonSource).toContain("[native code]");
-  }
+  expect(surface.toJsonStable).toBe(true);
+  expect(surface.toJsonSource).toContain("[native code]");
 };
 
 const collectAudioFingerprint = (page) =>
   page.evaluate(async () => {
-    if (typeof OfflineAudioContext === "undefined") return null;
     const context = new OfflineAudioContext(1, 512, 44100);
     const oscillator = context.createOscillator();
     const gain = context.createGain();
@@ -272,46 +235,40 @@ const collectAudioFingerprint = (page) =>
 
 const collectOffscreenCanvasFingerprint = (page) =>
   page.evaluate(async () => {
-    if (typeof OffscreenCanvas === "undefined") return null;
     const canvas = new OffscreenCanvas(16, 16);
     const ctx = canvas.getContext("2d");
     ctx.fillStyle = "#123456";
     ctx.fillRect(0, 0, 16, 16);
 
-    let getImageDataSignature = null;
-    try {
-      const data = ctx.getImageData(0, 0, 16, 16).data;
+    const signature = (bytes) => {
       let sig = 2166136261;
-      for (let i = 0; i < data.length; i++) {
-        sig = Math.imul(sig ^ data[i], 16777619) >>> 0;
-      }
-      getImageDataSignature = sig.toString(16);
-    } catch {}
-
-    let blobHash = null;
-    try {
-      const blob = await canvas.convertToBlob();
-      const buffer = await blob.arrayBuffer();
-      const bytes = new Uint8Array(buffer);
-      let sig = 2166136261;
-      for (let i = 0; i < bytes.length; i++) {
-        sig = Math.imul(sig ^ bytes[i], 16777619) >>> 0;
-      }
-      blobHash = sig.toString(16);
-    } catch {}
-
-    return { blobHash, getImageDataSignature };
+      for (const byte of bytes) sig = Math.imul(sig ^ byte, 16777619) >>> 0;
+      return sig.toString(16);
+    };
+    const data = ctx.getImageData(0, 0, 16, 16).data;
+    const blob = await canvas.convertToBlob();
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (data.length !== 16 * 16 * 4 || !bytes.length) {
+      throw new Error("Invalid OffscreenCanvas readback");
+    }
+    return { blobHash: signature(bytes), getImageDataSignature: signature(data) };
   });
 
 test("Fingerprint masking returns a stable plausible per-origin device persona", async ({
   extension,
-  server,
+  page,
 }) => {
+  const webglSupported = await hasWebGL(page);
+  expect(await page.evaluate(() => typeof navigator.userAgentData?.getHighEntropyValues)).toBe(
+    "function"
+  );
+  expect(await page.evaluate(() => typeof navigator.userAgentData?.toJSON)).toBe("function");
+  expect(await page.evaluate(() => typeof navigator.storage?.estimate)).toBe("function");
+  expect(await page.evaluate(() => !!navigator.connection)).toBe(true);
   await extension.serviceWorker.evaluate(() =>
     chrome.storage.local.set({ fingerprint_mode: "mask" })
   );
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
+  await page.reload();
 
   await expect
     .poll(async () => {
@@ -323,7 +280,7 @@ test("Fingerprint masking returns a stable plausible per-origin device persona",
 
   const first = await collectFingerprint(page);
   const second = await collectFingerprint(page);
-  expectMaskedFingerprint(first);
+  expectMaskedFingerprint(first, webglSupported);
   expectMaskedUaDataSurface(await collectUaDataSurface(page));
   expect(second).toEqual(first);
   await expect(collectExplicitIntlTimeZones(page)).resolves.toEqual({
@@ -352,13 +309,13 @@ test("Fingerprint masking applies to an open page once it reloads", async ({
 
 test("Fingerprint masking perturbs offline audio fingerprints without blocking rendering", async ({
   extension,
-  server,
+  page,
 }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-
+  test.skip(
+    await page.evaluate(() => typeof OfflineAudioContext === "undefined"),
+    "OfflineAudioContext is unavailable without Static"
+  );
   const plain = await collectAudioFingerprint(page);
-  test.skip(!plain, "OfflineAudioContext is unavailable in this browser");
   expect(await collectAudioFingerprint(page)).toEqual(plain);
 
   await enableFingerprintMask(extension, page);
@@ -366,7 +323,7 @@ test("Fingerprint masking perturbs offline audio fingerprints without blocking r
   await expect
     .poll(async () => {
       const poisoned = await collectAudioFingerprint(page);
-      return poisoned && poisoned.signature !== plain.signature;
+      return poisoned.signature !== plain.signature;
     })
     .toBe(true);
 
@@ -378,13 +335,13 @@ test("Fingerprint masking perturbs offline audio fingerprints without blocking r
 
 test("Fingerprint masking perturbs OffscreenCanvas getImageData and convertToBlob", async ({
   extension,
-  server,
+  page,
 }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-
+  test.skip(
+    await page.evaluate(() => typeof OffscreenCanvas === "undefined"),
+    "OffscreenCanvas is unavailable without Static"
+  );
   const plainOffscreen = await collectOffscreenCanvasFingerprint(page);
-  test.skip(!plainOffscreen, "OffscreenCanvas is unavailable in this browser");
 
   const plainOffscreen2 = await collectOffscreenCanvasFingerprint(page);
   expect(plainOffscreen2).toEqual(plainOffscreen);
@@ -394,7 +351,6 @@ test("Fingerprint masking perturbs OffscreenCanvas getImageData and convertToBlo
   await expect
     .poll(async () => {
       const maskedOffscreen = await collectOffscreenCanvasFingerprint(page);
-      if (!maskedOffscreen) return false;
       return (
         maskedOffscreen.getImageDataSignature !== plainOffscreen.getImageDataSignature &&
         maskedOffscreen.blobHash !== plainOffscreen.blobHash
@@ -534,27 +490,19 @@ test("Fingerprint masking multi-pixel canvas noise is stable across reads", asyn
 
 test("Fingerprint masking handles getHighEntropyValues string hint", async ({
   extension,
-  server,
+  page,
 }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-
+  expect(await page.evaluate(() => typeof navigator.userAgentData?.getHighEntropyValues)).toBe(
+    "function"
+  );
   await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(async () => {
-    if (!navigator.userAgentData || !navigator.userAgentData.getHighEntropyValues) {
-      return { skipped: true };
-    }
     const values = await navigator.userAgentData.getHighEntropyValues("platform");
-    return {
-      skipped: false,
-      platform: values.platform,
-      hasOtherKeys: Object.keys(values).length > 1,
-    };
+    return { platform: values.platform, expected: navigator.userAgentData.platform };
   });
-
-  if (result.skipped) return;
   expect(result.platform).toBeTruthy();
+  expect(result.platform).toBe(result.expected);
 });
 
 test("Fingerprint masking empties navigator.plugins and mimeTypes", async ({
@@ -597,84 +545,48 @@ test("Fingerprint masking empties navigator.plugins and mimeTypes", async ({
   expect(result.mimeTypesHasNamedItem).toBe(true);
 });
 
-test("Fingerprint masking masks performance.memory", async ({ extension, server }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-
+test("Fingerprint masking masks performance.memory", async ({ extension, page }) => {
+  expect(await page.evaluate(() => !!performance.memory)).toBe(true);
   await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(() => {
     const memory = performance.memory;
-    if (!memory) return { skipped: true };
     return {
-      skipped: false,
       jsHeapSizeLimit: memory.jsHeapSizeLimit,
       totalJSHeapSize: memory.totalJSHeapSize,
       usedJSHeapSize: memory.usedJSHeapSize,
     };
   });
 
-  if (result.skipped) return;
   expect(result.jsHeapSizeLimit).toBe(2197815296);
   expect(result.totalJSHeapSize).toBe(12345678);
   expect(result.usedJSHeapSize).toBe(9876543);
 });
 
-test("Fingerprint masking masks navigator.credentials", async ({ extension, server }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-
+test("Fingerprint masking masks navigator.credentials", async ({ extension, page }) => {
+  expect(await page.evaluate(() => typeof navigator.credentials?.get)).toBe("function");
   await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(async () => {
     const creds = navigator.credentials;
-    if (!creds) return { skipped: true };
-    const getResult = await creds.get({ mediation: "silent" }).catch(() => ({ error: true }));
-    const preventResult = await creds.preventSilentAccess().catch(() => ({ error: true }));
-    const createResult = await creds.create({ publicKey: {} }).catch(() => ({ error: true }));
-    const storeResult = await creds.store({ id: "test" }).catch(() => ({ error: true }));
     return {
-      skipped: false,
-      getIsNull: getResult === null,
-      preventIsUndefined: preventResult === undefined,
-      createIsNull: createResult === null,
-      storeIsNull: storeResult === null,
+      get: await creds.get({ mediation: "silent" }),
+      prevent: await creds.preventSilentAccess(),
+      // @ts-expect-error The mock must resolve even for an incomplete WebAuthn request.
+      create: await creds.create({ publicKey: {} }),
+      // @ts-expect-error A dummy object must never reach native Credential validation.
+      store: await creds.store({ id: "test" }),
     };
   });
-
-  if (result.skipped) return;
-  expect(result.getIsNull).toBe(true);
-  expect(result.preventIsUndefined).toBe(true);
-  expect(result.createIsNull).toBe(true);
-  expect(result.storeIsNull).toBe(true);
+  expect(result).toStrictEqual({ get: null, prevent: undefined, create: null, store: null });
 });
 
-test("Fingerprint masking OFF restores native credentials", async ({ extension, server }) => {
-  await extension.serviceWorker.evaluate(async () => {
-    await chrome.storage.local.set({ fingerprint_mode: "mask" });
-    const tabs = await chrome.tabs.query({});
-    await Promise.all(
-      tabs.map((tab) =>
-        tab.id == null
-          ? null
-          : chrome.tabs.sendMessage(tab.id, { type: "static_persona_update" }).catch(() => {})
-      )
-    );
-  });
+test("Fingerprint masking OFF restores native credentials", async ({ extension, page }) => {
+  expect(await page.evaluate(() => typeof navigator.credentials?.get)).toBe("function");
+  await enableFingerprintMask(extension, page);
 
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-  await page.waitForTimeout(300);
-
-  // While masked, check that the proxied get() returns null synchronously
-  const masked = await page.evaluate(async () => {
-    const creds = navigator.credentials;
-    if (!creds) return { skipped: true };
-    const result = await creds.get({ mediation: "silent" }).catch(() => ({ error: true }));
-    return { skipped: false, getResult: result };
-  });
-  if (masked.skipped) return;
-  expect(masked.getResult).toBe(null);
+  const masked = await page.evaluate(() => navigator.credentials.get({ mediation: "silent" }));
+  expect(masked).toBeNull();
 
   await extension.serviceWorker.evaluate(async () => {
     await chrome.storage.local.set({ fingerprint_mode: "off" });
@@ -687,51 +599,35 @@ test("Fingerprint masking OFF restores native credentials", async ({ extension, 
       )
     );
   });
-  await page.waitForTimeout(300);
-
-  // When unmasked, get the identity of the get() method — it should be a
-  // different function than the masked proxy (native vs wrapped).
-  const unmasked = await page.evaluate(() => {
-    const creds = navigator.credentials;
-    if (!creds) return { skipped: true };
-    return {
-      skipped: false,
-      getIsFunction: typeof creds.get === "function",
-      getToString: String(creds.get),
-      // The native get() name and toString should look native
-      getLooksNative: String(creds.get).includes("native code") || creds.get.name === "get",
-    };
-  });
-  if (unmasked.skipped) return;
-  expect(unmasked.getIsFunction).toBe(true);
-  expect(unmasked.getLooksNative).toBe(true);
+  // The proxy looks native too. Check that the actual prototype method is back.
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const { get } = navigator.credentials;
+        return (
+          typeof get === "function" &&
+          get === CredentialsContainer.prototype.get &&
+          String(get).includes("[native code]")
+        );
+      })
+    )
+    .toBe(true);
 });
 
-test("Fingerprint masking masks navigator.clipboard", async ({ extension, server }) => {
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-
+test("Fingerprint masking masks navigator.clipboard", async ({ extension, page }) => {
+  expect(await page.evaluate(() => typeof navigator.clipboard?.readText)).toBe("function");
   await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(async () => {
     const clipboard = navigator.clipboard;
-    if (!clipboard) return { skipped: true };
-    const readTextResult = await clipboard.readText().catch(() => null);
-    const readResult = await clipboard.read().catch(() => null);
-    await clipboard.writeText("").catch(() => {});
-    await clipboard.write([]).catch(() => {});
     return {
-      skipped: false,
-      clipboardExists: true,
-      readTextEmpty: readTextResult === "",
-      readEmpty: Array.isArray(readResult) && readResult.length === 0,
+      text: await clipboard.readText(),
+      items: await clipboard.read(),
+      writeText: await clipboard.writeText(""),
+      write: await clipboard.write([]),
     };
   });
-
-  if (result.skipped) return;
-  expect(result.clipboardExists).toBe(true);
-  expect(result.readTextEmpty).toBe(true);
-  expect(result.readEmpty).toBe(true);
+  expect(result).toStrictEqual({ text: "", items: [], writeText: undefined, write: undefined });
 });
 
 test("screen.orientation.type and angle return stable desktop persona values", async ({
@@ -783,169 +679,83 @@ test("screen.orientation.type and angle return stable desktop persona values", a
 
 test("Fingerprint masking returns deterministic font-face check persona", async ({
   extension,
-  server,
+  page,
 }) => {
-  await extension.serviceWorker.evaluate(() =>
-    chrome.storage.local.set({ fingerprint_mode: "mask" })
-  );
+  expect(await page.evaluate(() => typeof document.fonts?.check)).toBe("function");
+  await enableFingerprintMask(extension, page);
 
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-  await page.waitForTimeout(300);
-
-  const fontResult = await page.evaluate(() => {
-    if (!document.fonts || typeof document.fonts.check !== "function") {
-      return { skipped: true };
-    }
-    const commonFonts = ["Arial", "Courier New", "Times New Roman", "Verdana"];
-    const rareFonts = ["zzzNoSuchFont zzz", "AnotherMadeUpFont 123"];
-    const commonResults = commonFonts.map(
-      (name) => `${name}:${document.fonts.check(`12px "${name}"`)}`
-    );
-    const rareResults = rareFonts.map(
-      (name) => `${name}:${document.fonts.check(`12px "${name}"`)}`
-    );
-    return { skipped: false, commonResults, rareResults };
-  });
-
-  if (fontResult.skipped) return;
-  // Common fonts should always return true under masking
-  for (const entry of fontResult.commonResults) {
-    expect(entry).toContain(":true");
-  }
-  // Rare fonts return deterministic hash-based results
-  expect(fontResult.rareResults.length).toBe(2);
+  const checkFonts = () =>
+    page.evaluate(() => {
+      const check = (name) => document.fonts.check(`12px "${name}"`);
+      return {
+        common: ["Arial", "Courier New", "Times New Roman", "Verdana"].map(check),
+        rare: ["zzzNoSuchFont zzz", "AnotherMadeUpFont 123"].map(check),
+      };
+    });
+  const first = await checkFonts();
+  expect(first.common).toEqual([true, true, true, true]);
+  expect(first.rare).toEqual([expect.any(Boolean), expect.any(Boolean)]);
+  expect(await checkFonts()).toEqual(first);
 });
 
-test("FontFaceSet toString() remains native-looking under masking", async ({
-  extension,
-  server,
-}) => {
-  await extension.serviceWorker.evaluate(() =>
-    chrome.storage.local.set({ fingerprint_mode: "mask" })
-  );
+test("FontFaceSet toString() remains native-looking under masking", async ({ extension, page }) => {
+  expect(await page.evaluate(() => typeof document.fonts?.check)).toBe("function");
+  await enableFingerprintMask(extension, page);
 
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-  await page.waitForTimeout(300);
-
-  const result = await page.evaluate(() => {
-    if (!document.fonts || typeof document.fonts.check !== "function") {
-      return { skipped: true };
-    }
-    const toString = (fn) =>
-      typeof fn === "function" ? Function.prototype.toString.call(fn) : null;
-    return {
-      skipped: false,
-      checkSource: toString(document.fonts.check),
-    };
-  });
-
-  if (result.skipped) return;
-  expect(result.checkSource).toContain("[native code]");
+  const source = await page.evaluate(() => Function.prototype.toString.call(document.fonts.check));
+  expect(source).toContain("[native code]");
 });
 
-test("credential and clipboard mocks produce native-like toString", async ({
-  extension,
-  server,
-}) => {
-  await extension.serviceWorker.evaluate(() =>
-    chrome.storage.local.set({ fingerprint_mode: "mask" })
-  );
-
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-  await page.waitForTimeout(300);
-
-  const result = await page.evaluate(() => {
-    const toString = (fn) =>
-      typeof fn === "function" ? Function.prototype.toString.call(fn) : null;
-
-    let credentialsOverride = null;
-    let clipboardOverride = null;
-
-    try {
-      // Access through the patched navigator.credentials getter
-      const cred = navigator.credentials;
-      credentialsOverride = {
-        get: toString(cred.get),
-        create: toString(cred.create),
-        store: toString(cred.store),
-        preventSilentAccess: toString(cred.preventSilentAccess),
-      };
-    } catch {}
-
-    try {
-      const clip = navigator.clipboard;
-      clipboardOverride = {
-        read: toString(clip.read),
-        readText: toString(clip.readText),
-        write: toString(clip.write),
-        writeText: toString(clip.writeText),
-      };
-    } catch {}
-
-    return { credentialsOverride, clipboardOverride };
-  });
-
-  for (const fn of Object.values(result.credentialsOverride || {})) {
-    expect(fn).toContain("[native code]");
-  }
-  for (const fn of Object.values(result.clipboardOverride || {})) {
-    expect(fn).toContain("[native code]");
-  }
+test("credential and clipboard mocks produce native-like toString", async ({ extension, page }) => {
+  const sources = () =>
+    page.evaluate(() => {
+      const { credentials, clipboard } = navigator;
+      return [
+        credentials.get,
+        credentials.create,
+        credentials.store,
+        credentials.preventSilentAccess,
+        clipboard.read,
+        clipboard.readText,
+        clipboard.write,
+        clipboard.writeText,
+      ].map((fn) => Function.prototype.toString.call(fn));
+    });
+  const native = await sources();
+  for (const source of native) expect(source).toContain("[native code]");
+  await enableFingerprintMask(extension, page);
+  expect(await sources()).toEqual(native);
 });
 
 test("WebGL getSupportedExtensions returns plausible fixed list under masking", async ({
-  extension,
-  server,
+  webglPage,
 }) => {
-  await extension.serviceWorker.evaluate(() =>
-    chrome.storage.local.set({ fingerprint_mode: "mask" })
-  );
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-  await page.waitForTimeout(300);
-
-  const result = await page.evaluate(() => {
+  const result = await webglPage.evaluate(() => {
     const canvas = document.createElement("canvas");
     const gl = canvas.getContext("webgl");
-    if (!gl || typeof gl.getSupportedExtensions !== "function") return { skipped: true };
     const exts = gl.getSupportedExtensions();
     const toString = Function.prototype.toString.call(gl.getSupportedExtensions);
     return {
-      skipped: false,
       count: Array.isArray(exts) ? exts.length : -1,
       hasCommon: Array.isArray(exts) && exts.includes("WEBGL_debug_renderer_info"),
       toString,
     };
   });
 
-  if (result.skipped) return;
   expect(result.count).toBeGreaterThanOrEqual(10);
   expect(result.hasCommon).toBe(true);
   expect(result.toString).toContain("[native code]");
 });
 
 test("WebGL getShaderPrecisionFormat returns plausible values under masking", async ({
-  extension,
-  server,
+  webglPage,
 }) => {
-  await extension.serviceWorker.evaluate(() =>
-    chrome.storage.local.set({ fingerprint_mode: "mask" })
-  );
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-  await page.waitForTimeout(300);
-
-  const result = await page.evaluate(() => {
+  const result = await webglPage.evaluate(() => {
     const canvas = document.createElement("canvas");
     const gl = canvas.getContext("webgl");
-    if (!gl || typeof gl.getShaderPrecisionFormat !== "function") return { skipped: true };
     const precision = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT);
     const toString = Function.prototype.toString.call(gl.getShaderPrecisionFormat);
     return {
-      skipped: false,
       rangeMin: precision ? precision.rangeMin : -1,
       rangeMax: precision ? precision.rangeMax : -1,
       precisionVal: precision ? precision.precision : -1,
@@ -953,7 +763,6 @@ test("WebGL getShaderPrecisionFormat returns plausible values under masking", as
     };
   });
 
-  if (result.skipped) return;
   expect(result.rangeMin).toBe(127);
   expect(result.rangeMax).toBe(127);
   expect(result.precisionVal).toBe(23);
@@ -962,101 +771,66 @@ test("WebGL getShaderPrecisionFormat returns plausible values under masking", as
 
 test("FontFaceSet load() and iterators filter non-plausible fonts under masking", async ({
   extension,
-  server,
+  page,
 }) => {
-  await extension.serviceWorker.evaluate(() =>
-    chrome.storage.local.set({ fingerprint_mode: "mask" })
-  );
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => typeof document.fonts?.load)).toBe("function");
+  await enableFingerprintMask(extension, page);
 
-  const result = await page.evaluate(() => {
-    if (!document.fonts || typeof document.fonts.load !== "function") return { skipped: true };
-
-    // has() - non-plausible font should return false
+  const result = await page.evaluate(async () => {
+    const fonts = document.fonts;
     const fakeFont = new FontFace("ZzzFakeFont12345", "url(data:font/woff2;base64,)");
-    const hasResult = document.fonts.has(fakeFont);
-
-    // size - should not count non-plausible fonts
-    const size = document.fonts.size;
-
-    // load() toString check
-    const loadToString =
-      typeof document.fonts.load === "function"
-        ? Function.prototype.toString.call(document.fonts.load)
-        : null;
-
-    // forEach should skip non-plausible fonts
+    fonts.add(fakeFont);
+    const loaded = await fonts.load("12px ZzzFakeFont12345");
     let forEachCount = 0;
-    document.fonts.forEach(() => forEachCount++);
-
-    // entries/keys/values should filter
-    let entriesCount = 0;
-    // eslint-disable-next-line no-unused-vars
-    for (const _entry of document.fonts.entries()) entriesCount++;
-    let keysCount = 0;
-    // eslint-disable-next-line no-unused-vars
-    for (const _key of document.fonts.keys()) keysCount++;
-
+    fonts.forEach(() => forEachCount++);
     return {
-      skipped: false,
-      hasResult,
-      size,
-      loadToString,
+      loaded,
+      hasResult: fonts.has(fakeFont),
+      size: fonts.size,
+      loadToString: Function.prototype.toString.call(fonts.load),
       forEachCount,
-      entriesCount,
-      keysCount,
+      entriesCount: Array.from(fonts.entries()).length,
+      keysCount: Array.from(fonts.keys()).length,
+      valuesCount: Array.from(fonts.values()).length,
     };
   });
-
-  if (result.skipped) return;
+  expect(result.loaded).toEqual([]);
   expect(result.hasResult).toBe(false);
-  expect(typeof result.size).toBe("number");
+  expect(result.size).toBe(0);
   expect(result.loadToString).toContain("[native code]");
-  expect(typeof result.forEachCount).toBe("number");
-  expect(result.entriesCount).toBe(result.keysCount);
+  expect(result.forEachCount).toBe(0);
+  expect(result.entriesCount).toBe(0);
+  expect(result.keysCount).toBe(0);
+  expect(result.valuesCount).toBe(0);
 });
 
-test("navigator.getGamepads returns all-null array under masking", async ({
-  extension,
-  server,
-}) => {
-  await extension.serviceWorker.evaluate(() =>
-    chrome.storage.local.set({ fingerprint_mode: "mask" })
-  );
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-  await page.waitForTimeout(300);
+test("navigator.getGamepads returns all-null array under masking", async ({ extension, page }) => {
+  const slots = await page.evaluate(() => navigator.getGamepads().length);
+  await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(() => {
-    if (typeof navigator.getGamepads !== "function") return { skipped: true };
     const gamepads = navigator.getGamepads();
     const toString = Function.prototype.toString.call(navigator.getGamepads);
     return {
-      skipped: false,
       isArray: Array.isArray(gamepads),
+      slots: gamepads.length,
       allNull: Array.isArray(gamepads) ? gamepads.every((gp) => gp === null) : false,
       toString,
     };
   });
 
-  if (result.skipped) return;
   expect(result.isArray).toBe(true);
+  expect(result.slots).toBe(slots);
   expect(result.allNull).toBe(true);
   expect(result.toString).toContain("[native code]");
 });
 
 test("screen position and isExtended return desktop persona values under masking", async ({
   extension,
-  server,
+  page,
 }) => {
-  await extension.serviceWorker.evaluate(() =>
-    chrome.storage.local.set({ fingerprint_mode: "mask" })
-  );
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => typeof screen.isExtended)).toBe("boolean");
+  await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(() => ({
     screenLeft: window.screenLeft,
@@ -1070,62 +844,36 @@ test("screen position and isExtended return desktop persona values under masking
   expect(result.screenTop).toBe(0);
   expect(result.availLeft).toBe(0);
   expect(result.availTop).toBe(0);
-  if (result.isExtended !== undefined) {
-    expect(result.isExtended).toBe(false);
-  }
+  expect(result.isExtended).toBe(false);
 });
 
-test("queryLocalFonts returns empty array under masking", async ({ extension, server }) => {
-  await extension.serviceWorker.evaluate(() =>
-    chrome.storage.local.set({ fingerprint_mode: "mask" })
-  );
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-  await page.waitForTimeout(300);
+test("queryLocalFonts returns empty array under masking", async ({ extension, page }) => {
+  expect(await page.evaluate(() => typeof window.queryLocalFonts)).toBe("function");
+  await enableFingerprintMask(extension, page);
 
-  const result = await page.evaluate(async () => {
-    if (typeof window.queryLocalFonts !== "function") return { skipped: true };
-    try {
-      const fonts = await window.queryLocalFonts();
-      const toString = Function.prototype.toString.call(window.queryLocalFonts);
-      return { skipped: false, fonts, count: fonts.length, toString };
-    } catch {
-      return { skipped: false, error: true };
-    }
-  });
-
-  if (result.skipped) return;
-  if (result.error) return; // Permission denied is acceptable
-  expect(result.count).toBe(0);
-  expect(result.toString).toContain("[native code]");
+  const result = await page.evaluate(async () => ({
+    fonts: await window.queryLocalFonts(),
+    source: Function.prototype.toString.call(window.queryLocalFonts),
+  }));
+  expect(result.fonts).toEqual([]);
+  expect(result.source).toContain("[native code]");
 });
 
-test("speechSynthesis.getVoices returns empty array under masking", async ({
-  extension,
-  server,
-}) => {
-  await extension.serviceWorker.evaluate(() =>
-    chrome.storage.local.set({ fingerprint_mode: "mask" })
-  );
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-  await page.waitForTimeout(300);
+test("speechSynthesis.getVoices returns empty array under masking", async ({ extension, page }) => {
+  expect(await page.evaluate(() => typeof window.speechSynthesis?.getVoices)).toBe("function");
+  await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(() => {
-    if (typeof window.speechSynthesis === "undefined") return { skipped: true };
     const synth = window.speechSynthesis;
-    if (!synth || typeof synth.getVoices !== "function") return { skipped: true };
     const voices = synth.getVoices();
     const toString = Function.prototype.toString.call(synth.getVoices);
     return {
-      skipped: false,
       isArray: Array.isArray(voices),
       count: Array.isArray(voices) ? voices.length : -1,
       toString,
     };
   });
 
-  if (result.skipped) return;
   expect(result.isArray).toBe(true);
   expect(result.count).toBe(0);
   expect(result.toString).toContain("[native code]");
@@ -1153,34 +901,24 @@ test("navigator.cookieEnabled and onLine return persona values under masking", a
 
 test("mediaDevices.getSupportedConstraints returns native-like result under masking", async ({
   extension,
-  server,
+  page,
 }) => {
-  await extension.serviceWorker.evaluate(() =>
-    chrome.storage.local.set({ fingerprint_mode: "mask" })
+  expect(await page.evaluate(() => typeof navigator.mediaDevices?.getSupportedConstraints)).toBe(
+    "function"
   );
-  const page = await extension.context.newPage();
-  await page.goto(server.url("/blank.html"));
-  await page.waitForTimeout(300);
+  await enableFingerprintMask(extension, page);
 
   const result = await page.evaluate(() => {
-    if (
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getSupportedConstraints !== "function"
-    ) {
-      return { skipped: true };
-    }
     const constraints = navigator.mediaDevices.getSupportedConstraints();
     const toString = Function.prototype.toString.call(
       navigator.mediaDevices.getSupportedConstraints
     );
     return {
-      skipped: false,
       hasAspectRatio: constraints && typeof constraints.aspectRatio === "boolean",
       toString,
     };
   });
 
-  if (result.skipped) return;
   expect(result.hasAspectRatio).toBe(true);
   expect(result.toString).toContain("[native code]");
 });
