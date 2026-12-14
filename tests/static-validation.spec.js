@@ -1208,7 +1208,7 @@ test("U.sanitizeCssText neutralizes only CSS tokens that load extension URLs", (
   }
 });
 
-test("U.sanitizeCssText rules out escape-heavy CSS quickly and remembers clean text", () => {
+test("U.sanitizeCssText skips tokenizing escape-heavy CSS and remembers clean text", () => {
   const { U } = loadBlockUtils();
   // ~490 KB of Tailwind-style escaped class names and icon-font escapes.
   let css = "";
@@ -1216,19 +1216,34 @@ test("U.sanitizeCssText rules out escape-heavy CSS quickly and remembers clean t
     const glyph = (i % 256).toString(16).padStart(2, "0");
     css += `.md\\:flex-${i}{display:flex}.w-1\\/2-${i}{width:50%}.i-${i}:before{content:"\\f1${glyph}"}\n`;
   }
-  const timed = () => {
-    const started = performance.now();
-    const result = U.sanitizeCssText(css);
-    // Playwright's assertion on the large string can cost more than the sanitizer.
-    const elapsed = performance.now() - started;
-    expect(result).toEqual({ text: css, url: "" });
-    return elapsed;
+
+  // Count work, not wall time: the fast path decodes escapes once, whereas
+  // the tokenizer calls isBad for every quoted glyph in this stylesheet.
+  const { cssUnescape, isBad } = U;
+  let decodes = 0;
+  let tokenChecks = 0;
+  U.cssUnescape = (text) => {
+    decodes++;
+    return cssUnescape(text);
   };
-  const first = timed();
-  const again = timed();
-  // Tokenizing all of it takes ~50 ms; ruling out an extension scheme first takes a few.
-  expect(first).toBeLessThan(20);
-  expect(again).toBeLessThan(first / 4);
+  U.isBad = (value) => {
+    tokenChecks++;
+    return isBad(value);
+  };
+
+  for (const pass of ["cold", "cached"]) {
+    expect(U.sanitizeCssText(css), pass).toEqual({ text: css, url: "" });
+    expect(decodes, pass).toBe(1);
+    expect(tokenChecks, pass).toBe(0);
+  }
+
+  // A changed sheet with an extension URL must still reach the tokenizer.
+  const probe = probeUrlFor();
+  expect(U.sanitizeCssText(`${css}a{background:url(${probe})}`)).toEqual({
+    text: `${css}a{background:url(about:invalid)}`,
+    url: probe,
+  });
+  expect(tokenChecks).toBeGreaterThan(0);
 });
 
 test("U.firstBadUrlIn extracts extension URL from plain URL strings", () => {
